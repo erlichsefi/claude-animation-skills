@@ -1,0 +1,24 @@
+{
+  "voices": {"MARA": ["af_heart", 0.9], "DEVON": ["am_michael", 1.08]},
+  "lead": 6.0,
+  "tail": 4.0,
+  "lines": [
+    {"id": "d1", "who": "DEVON", "text": "Mara, we're seeing a four-percent drift on the European settlement batch.", "say": "Mara, we're seeing a four percent drift on the European settlement batch."},
+    {"id": "m1", "who": "MARA", "gap": 0.7, "text": "Which version?"},
+    {"id": "d2", "who": "DEVON", "text": "Synth-9.4-prod. It's reconciling FX rounding weird on cross-border refunds.", "say": "Synth nine point four, prod. It's reconciling F X rounding weird, on cross border refunds."},
+    {"id": "m2", "who": "MARA", "gap": 0.6, "text": "That's not drift. That's a carry-bit truncation in the legacy tax hook.", "say": "That's not drift. That's a carry bit truncation, in the legacy tax hook."},
+    {"id": "m3", "who": "MARA", "gap": 0.45, "text": "Synth-9.4 guessed how the old module handled leap-second timestamps because nobody fed it the 2016 post-mortem.", "say": "Synth nine point four guessed how the old module handled leap second timestamps, because nobody fed it the twenty sixteen post mortem."},
+    {"id": "d3", "who": "DEVON", "text": "Right, right. So I can spin up a synthetic patch loop, give it three hundred test cases and let it converge on a fix in twenty minutes.", "say": "Right, right. So I can spin up a synthetic patch loop. Give it three hundred test cases, and let it converge on a fix in twenty minutes."},
+    {"id": "m4", "who": "MARA", "gap": 0.6, "text": "If it patches the symptom, it'll break the audit log next Tuesday when the central bank pulls a seven-year replay.", "say": "If it patches the symptom, it'll break the audit log next Tuesday, when the central bank pulls a seven year replay."},
+    {"id": "d4", "who": "DEVON", "gap": 0.9, "text": "It passed ninety-nine point eight percent of regression checks.", "say": "It passed ninety nine point eight percent of regression checks."},
+    {"id": "m5", "who": "MARA", "gap": 0.6, "text": "Regression checks don't know what a human auditor looks for when a penny disappears in Frankfurt.", "say": "Regression checks don't know what a human auditor looks for, when a penny disappears in Frankfurt."},
+    {"id": "m6", "who": "MARA", "gap": 0.6, "text": "Sit down. Pull up ledger_reconcile.c.", "say": "Sit down. Pull up ledger reconcile dot C."},
+    {"id": "d5", "who": "DEVON", "gap": 1.3, "text": "I haven't written raw C since sophomore year. Mostly I design reward specs and review model diffs.", "say": "I haven't written raw C since sophomore year. Mostly, I design reward specs and review model diffs."},
+    {"id": "m7", "who": "MARA", "gap": 0.6, "text": "Good. You won't bring bad habits to it. Watch line 418.", "say": "Good. You won't bring bad habits to it. Watch line four eighteen."},
+    {"id": "m8", "who": "MARA", "gap": 3.0, "text": "The model wanted to round toward zero to make the math look tidy.", "say": "The model wanted to round toward zero, to make the math look tidy."},
+    {"id": "m9", "who": "MARA", "gap": 0.5, "text": "The law requires banker's rounding on disputed splits.", "say": "The law requires banker's rounding, on disputed splits."},
+    {"id": "m10", "who": "MARA", "gap": 0.5, "text": "Tidy gets you a clean benchmark. Accurate keeps us out of court."},
+    {"id": "d6", "who": "DEVON", "gap": 1.0, "text": "It's wild watching someone still trace pointers by hand. Feels like watching a watchmaker.", "say": "It's wild, watching someone still trace pointers by hand. Feels like watching a watchmaker."},
+    {"id": "m11", "who": "MARA", "gap": 1.2, "text": "Watchmakers don't argue with gravity."}
+  ]
+}
