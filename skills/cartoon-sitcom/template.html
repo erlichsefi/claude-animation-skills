@@ -7,10 +7,10 @@
 html,body{width:1080px;height:1920px;overflow:hidden;background:#222}
 #root{position:relative;width:1080px;height:1920px;overflow:hidden;background:#222}
 #stage{position:absolute;left:0;top:0}
-.title{position:absolute;left:110px;width:860px;top:300px;text-align:center;font:800 76px/1.08 'Inter Tight',sans-serif;letter-spacing:-.01em;
-  color:#fff;-webkit-text-stroke:13px #141018;paint-order:stroke fill;text-wrap:balance}
+.title{position:absolute;left:60px;width:960px;top:296px;text-align:center;font:800 84px/1.06 'Inter Tight',sans-serif;letter-spacing:-.01em;
+  color:#fff;-webkit-text-stroke:16px #141018;paint-order:stroke fill;text-wrap:balance;filter:drop-shadow(0 7px 0 #141018)}
 .say{position:absolute;left:90px;width:900px;top:1330px;text-align:center;font:800 94px/1.05 'Inter Tight',sans-serif;text-transform:uppercase;
-  color:#fff;-webkit-text-stroke:15px #141018;paint-order:stroke fill;letter-spacing:-.005em;white-space:nowrap}
+  color:#fff;-webkit-text-stroke:19px #141018;paint-order:stroke fill;letter-spacing:-.01em;white-space:nowrap;transform:scaleX(.88);filter:drop-shadow(0 9px 0 #141018)}
 .say span{display:inline-block;margin:0 .12em;transform-origin:50% 70%}
 .say span.hi{color:var(--hi)}
 </style>
@@ -21,6 +21,9 @@ html,body{width:1080px;height:1920px;overflow:hidden;background:#222}
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9fd8ff"/><stop offset="1" stop-color="#e9f6ff"/></linearGradient>
     <radialGradient id="lampglow" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#fff6d8" stop-opacity=".8"/><stop offset="1" stop-color="#fff6d8" stop-opacity="0"/></radialGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="5"/></filter>
+    <filter id="ao" x="-100" y="-100" width="1280" height="2120" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="14"/></filter>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="28"/></filter>
     <radialGradient id="vig" cx=".5" cy=".48" r=".75"><stop offset=".6" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#1a0f2a" stop-opacity=".28"/></radialGradient>
   </defs>
   <g id="world">
@@ -29,6 +32,7 @@ html,body{width:1080px;height:1920px;overflow:hidden;background:#222}
     <g id="actors"></g>
   </g>
   <rect width="1080" height="1920" fill="url(#vig)"/>
+  <image id="grain" width="1080" height="1920" opacity=".05"/>
 </svg>
 <div class="title" id="title"></div>
 <div class="say" id="say"></div>
@@ -89,7 +93,7 @@ function box(x0, x1, y0, y1, z0, z1, c, o = {}) {
 }
 const ell = (x, y, rx, ry, fill, o = {}) => `<ellipse cx="${f1(x)}" cy="${f1(y)}" rx="${f1(rx)}" ry="${f1(ry)}" fill="${fill}"${o.stroke !== false ? ` stroke="${o.stroke || INK}" stroke-width="${o.w ?? LW}"` : ''}${o.op != null ? ` opacity="${o.op}"` : ''}/>`;
 // a soft floor shadow, centred at (x, z)
-function shadow(x, z, w, d = .22, op = .22) { const [px, py] = P(x, 0, z); const s = scaleAt(z); return ell(px, py, w * s / 2, d * s / 2 * .55, '#2a1440', { stroke: false, op }); }
+function shadow(x, z, w, d = .22, op = .26) { const [px, py] = P(x, 0, z); const s = scaleAt(z); return `<ellipse cx="${f1(px)}" cy="${f1(py)}" rx="${f1(w * s / 2)}" ry="${f1(d * s / 2 * .55)}" fill="#2a1440" opacity="${op}" filter="url(#soft)"/>`; }
 
 // ------------------------------------------------------------ palettes: left wall, back wall, right wall, floor, ceiling, trim
 const PALETTES = {
@@ -102,24 +106,37 @@ const PALETTES = {
 
 // ------------------------------------------------------------ the shell of a room (walls with optional holes)
 // holes: {left: [[z0, z1, y0, y1], ...], back: [[x0, x1, y0, y1], ...], right: [...]}
-function shell(pal, holes = {}) {
-  const pathOf = (outer, inner) => {
+// gradients are collected here while the room is built, then put into <defs> once
+let DEFS = '', GID = 0;
+function lin(x1, y1, x2, y2, stops) { const id = 'g' + (GID++); DEFS += `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${f1(x1)}" y1="${f1(y1)}" x2="${f1(x2)}" y2="${f1(y2)}">${stops.map(([o, c, a]) => `<stop offset="${o}" stop-color="${c}"${a != null ? ` stop-opacity="${a}"` : ''}/>`).join('')}</linearGradient>`; return `url(#${id})`; }
+function rad(cx, cy, r, stops) { const id = 'g' + (GID++); DEFS += `<radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="${f1(cx)}" cy="${f1(cy)}" r="${f1(r)}">${stops.map(([o, c, a]) => `<stop offset="${o}" stop-color="${c}"${a != null ? ` stop-opacity="${a}"` : ''}/>`).join('')}</radialGradient>`; return `url(#${id})`; }
+// a soft dark band along an edge (ambient occlusion), blurred
+function ao(a, b, w = 34, op = .22) { const [x1, y1] = P(...a), [x2, y2] = P(...b); return `<line x1="${f1(x1)}" y1="${f1(y1)}" x2="${f1(x2)}" y2="${f1(y2)}" stroke="#1a0f2a" stroke-width="${w}" opacity="${op}" filter="url(#ao)"/>`; }
+// a pool of lamp light, blurred
+function lightPool(x, y, z, rx, ry, op = .4, c = '#fff8e2') { const [px, py] = P(x, y, z), s = scaleAt(z); return `<ellipse cx="${f1(px)}" cy="${f1(py)}" rx="${f1(rx * s)}" ry="${f1(ry * s)}" fill="${c}" opacity="${op}" filter="url(#glow)"/>`; }
+
+function shell(pal, holes = {}, lamp = [0, 1.2]) {
+  const pathOf = (outer, inner, fill) => {
     const d = (list) => 'M' + list.map((p) => P(...p).map(f1).join(',')).join('L') + 'Z';
-    return `<path d="${d(outer)}${inner.map(d).join('')}" fill-rule="evenodd" fill="${'%'}" stroke="${INK}" stroke-width="${LW}" stroke-linejoin="round"/>`;
+    return `<path d="${d(outer)}${inner.map(d).join('')}" fill-rule="evenodd" fill="${fill}" stroke="${INK}" stroke-width="${LW}" stroke-linejoin="round"/>`;
   };
+  const [bx0, by0] = P(-RW, RH, RD), [bx1, by1] = P(RW, 0, RD), [lx, ly] = P(lamp[0], RH, lamp[1]);
   let s = '';
-  s += poly([[-RW, RH, FRONT], [RW, RH, FRONT], [RW, RH, RD], [-RW, RH, RD]], pal.ceil);
-  s += poly(onFloor(-RW, RW, FRONT, RD), pal.floor);
-  s += pathOf(onBack(-RW, RW, 0, RH), (holes.back || []).map((h) => onBack(...h))).replace('%', pal.back);
-  s += pathOf(onLeft(FRONT, RD, 0, RH), (holes.left || []).map((h) => onLeft(...h))).replace('%', pal.left);
-  s += pathOf(onRight(FRONT, RD, 0, RH), (holes.right || []).map((h) => onRight(...h))).replace('%', pal.right);
-  // baseboards and a soft darker band where the walls meet the floor
+  s += poly([[-RW, RH, FRONT], [RW, RH, FRONT], [RW, RH, RD], [-RW, RH, RD]], rad(lx, ly, 700, [[0, tone(pal.ceil, .5)], [.45, pal.ceil], [1, tone(pal.ceil, -.14)]]));
+  s += poly(onFloor(-RW, RW, FRONT, RD), lin(0, by1, 0, 1920, [[0, tone(pal.floor, .12)], [.5, pal.floor], [1, tone(pal.floor, -.12)]]));
+  s += pathOf(onBack(-RW, RW, 0, RH), (holes.back || []).map((h) => onBack(...h)), lin(0, by0, 0, by1, [[0, tone(pal.back, .22)], [.55, pal.back], [1, tone(pal.back, -.08)]]));
+  s += pathOf(onLeft(FRONT, RD, 0, RH), (holes.left || []).map((h) => onLeft(...h)), lin(0, 0, bx0, 0, [[0, tone(pal.left, -.22)], [.6, pal.left], [1, tone(pal.left, .14)]]));
+  s += pathOf(onRight(FRONT, RD, 0, RH), (holes.right || []).map((h) => onRight(...h)), lin(1080, 0, bx1, 0, [[0, tone(pal.right, -.2)], [.6, pal.right], [1, tone(pal.right, .16)]]));
+  // corners and edges darken softly
+  s += ao([-RW, 0, RD], [RW, 0, RD]) + ao([-RW, 0, FRONT], [-RW, 0, RD]) + ao([RW, 0, FRONT], [RW, 0, RD]);
+  s += ao([-RW, 0, RD], [-RW, RH, RD], 40, .16) + ao([RW, 0, RD], [RW, RH, RD], 40, .16);
+  s += ao([-RW, RH, RD], [RW, RH, RD], 30, .14) + ao([-RW, RH, FRONT], [-RW, RH, RD], 30, .14) + ao([RW, RH, FRONT], [RW, RH, RD], 30, .14);
+  // baseboards
   s += poly(onBack(-RW, RW, 0, .1), pal.trim, { w: 3 });
   s += poly(onLeft(FRONT, RD, 0, .1), tone(pal.left, .55), { w: 3 });
   s += poly(onRight(FRONT, RD, 0, .1), tone(pal.right, .55), { w: 3 });
-  // a little shading in the corners, so the flat colours read as a room
-  s += poly([[-RW, 0, RD], [-RW, RH, RD], [-RW + .22, RH, RD], [-RW + .22, 0, RD]], '#000', { op: .06, stroke: 'none', w: 0 });
-  s += poly([[RW - .22, 0, RD], [RW - .22, RH, RD], [RW, RH, RD], [RW, 0, RD]], '#000', { op: .06, stroke: 'none', w: 0 });
+  // the lamp's light on the floor
+  s += lightPool(lamp[0], 0, lamp[1] + .2, 1.1, .55, .35);
   return s;
 }
 // a framed opening: trim around a hole in a wall (the hole itself is cut in shell())
@@ -141,7 +158,10 @@ function door(side, z0, z1, h, wood, frame) {
   s += poly(on(zi0, zi1, h * .56, h * .9, X), tone(wood, .55));                                 // a window in the door
   for (let i = 1; i < 3; i++) s += line3([X, h * .56, lerp(zi0, zi1, i / 3)], [X, h * .9, lerp(zi0, zi1, i / 3)], INK, 3);
   s += line3([X, h * .73, zi0], [X, h * .73, zi1], INK, 3);
-  s += poly(on(zi0, zi1, h * .12, h * .45, X), tone(wood, -.1), { w: 3 });                      // a panel
+  for (const [a, b] of [[zi0, lerp(zi0, zi1, .47)], [lerp(zi0, zi1, .53), zi1]]) {                    // two moulded panels
+    s += poly(on(a, b, h * .1, h * .47, X), tone(wood, -.14), { w: 3 }) + poly(on(lerp(a, b, .14), lerp(a, b, .86), h * .14, h * .43, X), tone(wood, .1), { w: 2 });
+  }
+  s += poly(on(z0 + .02, z1 - .02, h * .5, h * .53, X), tone(wood, -.2), { w: 2 });
   const [kx, ky] = P(X, h * .48, lerp(z0, z1, R ? .1 : .9)); s += ell(kx, ky, 6, 9, '#d9d2c6', { w: 3 });
   return s + fr(z0, z1, 0, h, frame);
 }
@@ -152,6 +172,7 @@ function vase(x, y, z, c = '#efe6d8') {
   for (let i = 0; i < 7; i++) {
     const a = -1.3 + i * .43, len = 26 + 10 * hash(i, 7), ex = px + Math.sin(a) * len * s, ey = py - 30 * s - Math.cos(a) * len * s;
     o += `<path d="M${f1(px)},${f1(py - 29 * s)} Q${f1(px + Math.sin(a) * 6 * s)},${f1(py - 40 * s)} ${f1(ex)},${f1(ey)}" stroke="#4d8a3c" stroke-width="3" fill="none"/>`;
+    o += `<path d="M${f1(px + Math.sin(a) * 12 * s)},${f1(py - 40 * s)} q${f1(Math.sin(a) * 10 * s + 6 * s)},${f1(-4 * s)} ${f1(Math.sin(a) * 14 * s)},${f1(-14 * s)} q${f1(-8 * s)},${f1(2 * s)} ${f1(-Math.sin(a) * 14 * s)},${f1(14 * s)}Z" fill="#5aa64a" stroke="${INK}" stroke-width="2"/>`;
     o += flower(ex, ey, 6 * s, ['#fff7e0', '#ffe27a', '#ffffff'][i % 3]);
   }
   return o;
@@ -173,9 +194,23 @@ function shoes(x, z, c = '#9fd3ff') {
 }
 function rugFloor(x0, x1, z0, z1, c) { return poly(onFloor(x0, x1, z0, z1, .005), c, { w: 3 }) + poly(onFloor(x0 + .08, x1 - .08, z0 + .08, z1 - .08, .006), tone(c, .2), { w: 2 }); }
 function frameOnBack(x0, x1, y0, y1, draw) { return poly(onBack(x0, x1, y0, y1), '#fdf7ec') + draw(x0 + .05, x1 - .05, y0 + .05, y1 - .05); }
-function sofaBox(x0, x1, z0, z1, c) {   // a sofa seen from the front, seat at 0.45 m
-  return box(x0, x1, 0, .45, z0, z1, c) + box(x0, x1, .45, .95, z1 - .2, z1, tone(c, .08)) +
-    box(x0 - .12, x0 + .02, 0, .65, z0, z1, tone(c, -.05)) + box(x1 - .02, x1 + .12, 0, .65, z0, z1, tone(c, -.05));
+// a rounded rectangle standing upright at depth z (x0..x1, y0..y1 metres, corner radius in metres)
+function rrect(x0, x1, y0, y1, z, r, fill, w = LW) { const [ax, ay] = P(x0, y1, z), [bx, by] = P(x1, y0, z), k = scaleAt(z) * r; return `<rect x="${f1(ax)}" y="${f1(ay)}" width="${f1(bx - ax)}" height="${f1(by - ay)}" rx="${f1(k)}" fill="${fill}" stroke="${INK}" stroke-width="${w}"/>`; }
+function sofaBox(x0, x1, z0, z1, c) {   // a sofa seen from the front, seat at 0.45 m, with cushions, arms and legs
+  const m = (x0 + x1) / 2, zb = z1 - .12, wood = '#7a4a2a';
+  let s = shadow(m, (z0 + z1) / 2, x1 - x0 + .5, .9, .3);
+  s += rrect(x0 + .02, x1 - .02, .35, 1.0, zb, .12, tone(c, -.06));
+  s += rrect(x0 + .1, m - .02, .5, .93, zb - .04, .1, tone(c, .06), 3) + rrect(m + .02, x1 - .1, .5, .93, zb - .04, .1, tone(c, .06), 3);
+  s += poly([[x0 + .04, .45, z0 + .02], [x1 - .04, .45, z0 + .02], [x1 - .04, .45, zb - .06], [x0 + .04, .45, zb - .06]], tone(c, .2), { w: 3 });
+  for (const [a, b] of [[x0 + .04, m - .02], [m + .02, x1 - .04]]) { const [px, py] = P(a, 0, z0); s += rrect(a, b, .27, .48, z0, .07, tone(c, .08), 3); }
+  s += rrect(x0, x1, .07, .3, z0 - .01, .05, tone(c, -.14), 3);
+  for (const x of [x0 + .05, x1 - .11]) s += rrect(x, x + .06, 0, .08, z0 + .02, .01, wood, 2.5);
+  for (const [a, b] of [[x0 - .14, x0 + .06], [x1 - .06, x1 + .14]]) {
+    s += poly([[a, .66, z0], [b, .66, z0], [b, .66, z1], [a, .66, z1]], tone(c, .14), { w: 3 });
+    if (b < 0) s += poly([[b, .08, z0], [b, .08, z1], [b, .66, z1], [b, .66, z0]], tone(c, -.2), { w: 3 });
+    s += rrect(a, b, .08, .7, z0 - .02, .07, tone(c, -.02), 3.5);
+  }
+  return s;
 }
 
 // ##################################################################################################
@@ -205,7 +240,8 @@ const POSES = {
   coffee:  { toward: [4, 18], away: [5, 55], mug: true },
 };
 const FACES = ['calm', 'happy', 'angry', 'sad', 'shock', 'smug', 'tired', 'worried', 'yell'];
-const BIG_EYES = { angry: 1, shock: 1, worried: 1, yell: 1 };
+const BIG_EYES = { angry: 1, shock: 1, worried: 1, yell: 1, happy: 1 };
+const HAIR_SHINE = { buns: 1, bun: 1, bob: 1, long: 1, ponytail: 1, short: 1, spiky: 1 };
 
 // two-bone arm: returns the elbow for a hand target (law of cosines), bending outward or downward
 function elbow(sx, sy, hx, hy, a, b, side, bend) {
@@ -260,6 +296,25 @@ function hairFront(c, sz, look) {
   }
 }
 
+// a tapered ink stroke along a polyline: width w0 at the start, w1 at the end, round ends and joins
+function taper(pts, w0, w1, fill = INK, extra = '') {
+  const n = pts.length, L = [0];
+  for (let i = 1; i < n; i++) L.push(L[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  const tot = L[n - 1] || 1, left = [], right = [], ws = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+    let dx = b[0] - a[0], dy = b[1] - a[1]; const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
+    const w = lerp(w0, w1, L[i] / tot) / 2; ws.push(w);
+    left.push([pts[i][0] - dy * w, pts[i][1] + dx * w]); right.push([pts[i][0] + dy * w, pts[i][1] - dx * w]);
+  }
+  const d = 'M' + left.map((p) => p.map(f1).join(',')).join('L') + 'L' + right.reverse().map((p) => p.map(f1).join(',')).join('L') + 'Z';
+  return `<path d="${d}" fill="${fill}"${extra}/>` + pts.map((p, i) => `<circle cx="${f1(p[0])}" cy="${f1(p[1])}" r="${f1(ws[i])}" fill="${fill}"${extra}/>`).join('');
+}
+// a limb in clothing: an ink rim, then the cloth colour on top
+function clothLimb(pts, w0, w1, col) { return taper(pts, w0 + 2.8, w1 + 2.8, INK) + taper(pts, w0, w1, col); }
+const lum = (c) => { const [r, g, b] = hex(c); return .3 * r + .59 * g + .11 * b; };
+const shadeOf = (col) => lum(col) < 70 ? tone(col, .28) : tone(col, -.22);
+
 // the face: eyes, brows, mouth, for one expression; open = 0..1 mouth while talking, blink = 0..1
 function face(c, sz, expr, look, open, blink, gazeX) {
   const { r } = sz, y = -sz.head, lx = look * r * .22;
@@ -268,88 +323,98 @@ function face(c, sz, expr, look, open, blink, gazeX) {
   const big = BIG_EYES[expr] || c.eyes === 'big';
   for (const side of [-1, 1]) {
     const x = lx + side * ex;
-    if (blink > .5) { s += `<path d="M${x - r * .13},${ey} Q${x},${ey + r * .07} ${x + r * .13},${ey}" stroke="${INK}" stroke-width="3.2" fill="none" stroke-linecap="round"/>`; continue; }
+    if (blink > .5) { s += `<path d="M${f1(x - r * .14)},${f1(ey)} Q${f1(x)},${f1(ey + r * .08)} ${f1(x + r * .14)},${f1(ey)}" stroke="${INK}" stroke-width="3.6" fill="none" stroke-linecap="round"/>`; continue; }
     if (big) {
-      const er = expr === 'shock' ? r * .27 : r * .22;
-      s += ell(x, ey, er * .92, er * (expr === 'angry' ? .9 : 1.08), '#fff', { w: 2.6 });
-      s += ell(x + gazeX * er * .35, ey + er * .1, er * .38, er * .42, INK, { stroke: false });
-      s += ell(x + gazeX * er * .35 - er * .12, ey - er * .08, er * .12, er * .12, '#fff', { stroke: false });
+      const er = expr === 'shock' ? r * .29 : r * .24;
+      s += ell(x, ey, er * .9, er * (expr === 'angry' || expr === 'yell' ? .92 : 1.1), '#fff', { w: 3 });
+      s += ell(x + gazeX * er * .32, ey + er * .1, er * .42, er * .46, INK, { stroke: false });
+      s += ell(x + gazeX * er * .32 - er * .14, ey - er * .1, er * .14, er * .14, '#fff', { stroke: false });
+      if (expr === 'angry' || expr === 'yell') s += `<path d="M${f1(x - side * er * .95)},${f1(ey - er * .55)} L${f1(x + side * er * .95)},${f1(ey - er * 1.25)} L${f1(x + side * er * 1.1)},${f1(ey - er * .2)} Z" fill="#fff"/>`;   // the lid cuts the eye
     } else {
-      s += ell(x + gazeX * r * .05, ey, r * .085, r * .125, INK, { stroke: false });
+      s += ell(x + gazeX * r * .05, ey, r * .11, r * .15, INK, { stroke: false });
+      s += ell(x + gazeX * r * .05 - r * .035, ey - r * .05, r * .035, r * .035, '#fff', { stroke: false });
     }
   }
   // brows: [inner height, outer height] above the eye, in head radii
-  const B = { calm: null, happy: [.38, .4], angry: [.12, .42], sad: [.48, .3], shock: [.6, .56], smug: [.32, .4], tired: [.3, .3], worried: [.5, .32], yell: [.14, .44] }[expr];
+  const B = { calm: [.36, .38], happy: [.42, .44], angry: [.1, .42], sad: [.5, .3], shock: [.66, .6], smug: [.32, .42], tired: [.3, .3], worried: [.52, .32], yell: [.12, .46] }[expr];
   if (B) for (const side of [-1, 1]) {
-    const x = lx + side * ex, xin = x - side * r * .2, xout = x + side * r * .2;
-    const yb = BIG_EYES[expr] ? ey - r * .12 : ey;
-    const w = expr === 'angry' || expr === 'yell' ? 5 : 3.4;
-    if (expr === 'smug' && side < 0) { s += `<path d="M${xin},${yb - r * .26} L${xout},${yb - r * .26}" stroke="${INK}" stroke-width="${w}" stroke-linecap="round"/>`; continue; }
-    s += `<path d="M${xin},${yb - r * B[0]} Q${x},${yb - r * Math.max(B[0], B[1]) - r * .05} ${xout},${yb - r * B[1]}" stroke="${INK}" stroke-width="${w}" fill="none" stroke-linecap="round"/>`;
+    const x = lx + side * ex, xin = x - side * r * .22, xout = x + side * r * .22;
+    const yb = big ? ey - r * .14 : ey;
+    const w = expr === 'angry' || expr === 'yell' ? 6.4 : expr === 'calm' ? 3.6 : 4.6;
+    if (expr === 'smug' && side < 0) { s += `<path d="M${f1(xin)},${f1(yb - r * .26)} L${f1(xout)},${f1(yb - r * .26)}" stroke="${INK}" stroke-width="${w}" stroke-linecap="round"/>`; continue; }
+    s += `<path d="M${f1(xin)},${f1(yb - r * B[0])} Q${f1(x)},${f1(yb - r * Math.max(B[0], B[1]) - r * .06)} ${f1(xout)},${f1(yb - r * B[1])}" stroke="${INK}" stroke-width="${w}" fill="none" stroke-linecap="round"/>`;
   }
+  // cheeks
+  if (expr === 'happy' || expr === 'shock' || expr === 'smug') for (const side of [-1, 1]) s += ell(lx + side * r * .6, y + r * .3, r * .17, r * .1, '#ff8fa3', { stroke: false, op: .55 });
+  if (expr === 'yell' || expr === 'angry') for (const side of [-1, 1]) s += ell(lx + side * r * .62, y + r * .32, r * .16, r * .09, '#ff6b6b', { stroke: false, op: .35 });
   // mouth
-  const mx = lx * 1.1, my = y + r * .48, mw = r * .32;
-  const shut = (d) => `<path d="${d}" stroke="${INK}" stroke-width="3.4" fill="none" stroke-linecap="round"/>`;
-  const hole = (w, h, top = 0) => `<path d="M${mx - w},${my - h * .3 + top} Q${mx},${my - h * .6 - top} ${mx + w},${my - h * .3 + top} Q${mx + w * 1.05},${my + h} ${mx},${my + h} Q${mx - w * 1.05},${my + h} ${mx - w},${my - h * .3 + top}Z" fill="#2a0f18" stroke="${INK}" stroke-width="2.6"/>` +
-    (h > r * .18 ? ell(mx, my + h * .62, w * .55, h * .28, '#e0566e', { stroke: false }) : '');
-  const shout = (w, h) => `<path d="M${mx - w},${my + h * .55} Q${mx},${my - h * 1.25} ${mx + w},${my + h * .55}Z" fill="#2a0f18" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/>` + ell(mx, my + h * .38, w * .42, h * .16, '#e0566e', { stroke: false });
-  if (expr === 'yell') return s + shout(mw * 1.1, r * .3 + open * r * .12);
-  if (expr === 'angry' && open > .08) return s + shout(mw * .9, r * .14 + open * r * .14);
-  if (expr === 'shock') return s + ell(mx, my + r * .05, mw * .45 + open * mw * .1, r * .16 + open * r * .08, '#2a0f18', { w: 2.6 });
-  if (open > .08) return s + hole(mw * (expr === 'angry' ? 1 : .8), r * .08 + open * r * .2, expr === 'angry' ? -r * .04 : 0);
+  const mx = lx * 1.1, my = y + r * .5, mw = r * .34;
+  const shut = (d) => `<path d="${d}" stroke="${INK}" stroke-width="3.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+  const tongue = (cx, cy, w, h) => `<path d="M${f1(cx - w)},${f1(cy + h)} Q${f1(cx - w)},${f1(cy - h * .4)} ${f1(cx)},${f1(cy)} Q${f1(cx + w)},${f1(cy - h * .4)} ${f1(cx + w)},${f1(cy + h)}Z" fill="#ef5b74"/>`;
+  const smile = (w, h) => `<path d="M${f1(mx - w)},${f1(my - h * .15)} Q${f1(mx)},${f1(my - h * .32)} ${f1(mx + w)},${f1(my - h * .15)} Q${f1(mx + w * .92)},${f1(my + h)} ${f1(mx)},${f1(my + h)} Q${f1(mx - w * .92)},${f1(my + h)} ${f1(mx - w)},${f1(my - h * .15)}Z" fill="#2a0f18" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>` + tongue(mx, my + h * .62, w * .5, h * .32);
+  const talk = (w, h) => `<path d="M${f1(mx - w)},${f1(my)} Q${f1(mx)},${f1(my - h * .5)} ${f1(mx + w)},${f1(my)} Q${f1(mx + w)},${f1(my + h)} ${f1(mx)},${f1(my + h)} Q${f1(mx - w)},${f1(my + h)} ${f1(mx - w)},${f1(my)}Z" fill="#2a0f18" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>` + (h > r * .16 ? tongue(mx, my + h * .66, w * .5, h * .28) : '');
+  const shout = (w, h) => `<path d="M${f1(mx - w)},${f1(my + h * .6)} Q${f1(mx - w * .9)},${f1(my - h * .7)} ${f1(mx)},${f1(my - h * .75)} Q${f1(mx + w * .9)},${f1(my - h * .7)} ${f1(mx + w)},${f1(my + h * .6)} Q${f1(mx)},${f1(my + h * .75)} ${f1(mx - w)},${f1(my + h * .6)}Z" fill="#2a0f18" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>` +
+    `<path d="M${f1(mx - w * .6)},${f1(my - h * .55)} L${f1(mx + w * .6)},${f1(my - h * .55)}" stroke="#fff" stroke-width="${f1(h * .18)}" stroke-linecap="round"/>` + tongue(mx, my + h * .4, w * .5, h * .22);
+  if (expr === 'yell') return s + shout(mw * 1.15, r * .34 + open * r * .12);
+  if (expr === 'angry' && open > .08) return s + shout(mw * .95, r * .16 + open * r * .16);
+  if (expr === 'shock') return s + `<ellipse cx="${f1(mx)}" cy="${f1(my + r * .06)}" rx="${f1(mw * .42 + open * mw * .1)}" ry="${f1(r * .17 + open * r * .08)}" fill="#2a0f18" stroke="${INK}" stroke-width="3"/>`;
+  if (expr === 'happy') return s + smile(mw * 1.05, r * .26 + open * r * .1);
+  const glum = (w, h) => `<path d="M${f1(mx - w)},${f1(my + h * .7)} Q${f1(mx)},${f1(my - h * .9)} ${f1(mx + w)},${f1(my + h * .7)} Q${f1(mx)},${f1(my + h * .45)} ${f1(mx - w)},${f1(my + h * .7)}Z" fill="#2a0f18" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>`;
+  if (open > .08 && (expr === 'sad' || expr === 'worried' || expr === 'tired')) return s + glum(mw * .7, r * .1 + open * r * .2);
+  if (open > .08) return s + talk(mw * (expr === 'smug' ? .7 : .8), r * .08 + open * r * .22);
   switch (expr) {
-    case 'happy': return s + `<path d="M${mx - mw},${my - r * .05} Q${mx},${my + r * .32} ${mx + mw},${my - r * .05}Z" fill="#2a0f18" stroke="${INK}" stroke-width="2.8" stroke-linejoin="round"/>`;
-    case 'angry': return s + shut(`M${mx - mw * .8},${my + r * .1} Q${mx},${my - r * .1} ${mx + mw * .8},${my + r * .1}`);
-    case 'sad': return s + shut(`M${mx - mw * .7},${my + r * .12} Q${mx},${my - r * .08} ${mx + mw * .7},${my + r * .12}`);
-    case 'smug': return s + shut(`M${mx - mw * .7},${my + r * .02} Q${mx + mw * .2},${my + r * .12} ${mx + mw * .85},${my - r * .1}`);
-    case 'tired': return s + shut(`M${mx - mw * .55},${my + r * .05} L${mx + mw * .55},${my + r * .05}`);
-    case 'worried': return s + shut(`M${mx - mw * .7},${my + r * .06} Q${mx - mw * .35},${my - r * .04} ${mx},${my + r * .06} Q${mx + mw * .35},${my + r * .14} ${mx + mw * .7},${my + r * .04}`);
-    default: return s + shut(`M${mx - mw * .55},${my + r * .02} Q${mx},${my + r * .08} ${mx + mw * .55},${my + r * .02}`);
+    case 'angry': return s + shut(`M${f1(mx - mw * .8)},${f1(my + r * .12)} Q${f1(mx)},${f1(my - r * .12)} ${f1(mx + mw * .8)},${f1(my + r * .12)}`);
+    case 'sad': return s + shut(`M${f1(mx - mw * .7)},${f1(my + r * .14)} Q${f1(mx)},${f1(my - r * .08)} ${f1(mx + mw * .7)},${f1(my + r * .14)}`);
+    case 'smug': return s + shut(`M${f1(mx - mw * .7)},${f1(my + r * .02)} Q${f1(mx + mw * .2)},${f1(my + r * .14)} ${f1(mx + mw * .9)},${f1(my - r * .12)}`);
+    case 'tired': return s + shut(`M${f1(mx - mw * .55)},${f1(my + r * .06)} L${f1(mx + mw * .55)},${f1(my + r * .06)}`);
+    case 'worried': return s + shut(`M${f1(mx - mw * .7)},${f1(my + r * .06)} Q${f1(mx - mw * .35)},${f1(my - r * .05)} ${f1(mx)},${f1(my + r * .06)} Q${f1(mx + mw * .35)},${f1(my + r * .16)} ${f1(mx + mw * .7)},${f1(my + r * .04)}`);
+    default: return s + shut(`M${f1(mx - mw * .6)},${f1(my)} Q${f1(mx)},${f1(my + r * .14)} ${f1(mx + mw * .6)},${f1(my)}`);
   }
 }
 
-// the body shape between the shoulders and the hips
+// the body shape between the shoulders and the hips, with a fold and a shaded side
 function body(c, sz, by) {
-  const { sh, hip, sw } = sz, col = c.outfit || INK, wear = c.wear || 'dress';
+  const { sh, hip, sw } = sz, col = c.outfit || INK, wear = c.wear || 'dress', sh2 = shadeOf(col);
   const top = -sh + by, bot = -hip + by + 2;
-  const st = `stroke="${INK}" stroke-width="3" stroke-linejoin="round"`;
+  const st = `stroke="${INK}" stroke-width="3.6" stroke-linejoin="round"`;
   if (wear === 'dress') {
     const hem = -hip + by + (sz === SIZES.kid ? 14 : 22);
-    return `<path d="M${-sw + 2},${top} Q0,${top - 4} ${sw - 2},${top} Q${sw + 2},${top + 18} ${sw * 2},${hem} Q0,${hem + 6} ${-sw * 2},${hem} Q${-sw - 2},${top + 18} ${-sw + 2},${top}Z" fill="${col}" ${st}/>`;
+    return `<path d="M${f1(-sw + 2)},${f1(top)} Q0,${f1(top - 4)} ${f1(sw - 2)},${f1(top)} Q${f1(sw + 3)},${f1(top + 18)} ${f1(sw * 2)},${f1(hem)} Q0,${f1(hem + 6)} ${f1(-sw * 2)},${f1(hem)} Q${f1(-sw - 3)},${f1(top + 18)} ${f1(-sw + 2)},${f1(top)}Z" fill="${col}" ${st}/>` +
+      `<path d="M${f1(sw - 2)},${f1(top + 6)} Q${f1(sw + 3)},${f1(top + 22)} ${f1(sw * 2 - 4)},${f1(hem - 1)}" stroke="${sh2}" stroke-width="5" fill="none" stroke-linecap="round" opacity=".7"/>` +
+      `<path d="M${f1(-sw * .4)},${f1(top + 24)} Q${f1(-sw * .7)},${f1(hem - 10)} ${f1(-sw * .9)},${f1(hem + 1)} M${f1(sw * .35)},${f1(top + 26)} Q${f1(sw * .5)},${f1(hem - 8)} ${f1(sw * .7)},${f1(hem + 2)}" stroke="${sh2}" stroke-width="2.2" fill="none" stroke-linecap="round" opacity=".8"/>` +
+      `<path d="M${f1(-sw + 3)},${f1(top + 16)} Q0,${f1(top + 20)} ${f1(sw - 3)},${f1(top + 16)}" stroke="${sh2}" stroke-width="2.2" fill="none" opacity=".6"/>`;
   }
-  let s = `<path d="M${-sw - 2},${top + 2} Q0,${top - 4} ${sw + 2},${top + 2} L${sw + 3},${bot} Q0,${bot + 3} ${-sw - 3},${bot}Z" fill="${col}" ${st}/>`;
-  if (wear === 'hoodie') s += `<path d="M${-sw * .8},${top} Q0,${top + 12} ${sw * .8},${top}" stroke="${INK}" stroke-width="2.6" fill="${tone(col, -.12)}"/><path d="M${-sw * .6},${bot - 12} L${sw * .6},${bot - 12} L${sw * .45},${bot - 2} L${-sw * .45},${bot - 2}Z" fill="${tone(col, -.1)}" stroke="${INK}" stroke-width="2.4"/>`;
-  if (wear === 'suit') s += `<path d="M${-5},${top} L0,${top + 18} L5,${top}Z" fill="#fff" stroke="${INK}" stroke-width="2.4"/><path d="M-2,${top + 4} L2,${top + 4} L3,${top + 24} L0,${top + 28} L-3,${top + 24}Z" fill="${c.tie || '#d6453d'}" stroke="${INK}" stroke-width="2"/>`;
-  if (wear === 'tee') s += `<path d="M${-6},${top} Q0,${top + 6} ${6},${top}" stroke="${INK}" stroke-width="2.4" fill="none"/>`;
+  let s = `<path d="M${f1(-sw - 2)},${f1(top + 2)} Q0,${f1(top - 4)} ${f1(sw + 2)},${f1(top + 2)} Q${f1(sw + 4)},${f1((top + bot) / 2)} ${f1(sw + 3)},${f1(bot)} Q0,${f1(bot + 4)} ${f1(-sw - 3)},${f1(bot)} Q${f1(-sw - 4)},${f1((top + bot) / 2)} ${f1(-sw - 2)},${f1(top + 2)}Z" fill="${col}" ${st}/>`;
+  s += `<path d="M${f1(sw - 1)},${f1(top + 8)} Q${f1(sw + 1)},${f1((top + bot) / 2)} ${f1(sw)},${f1(bot - 3)}" stroke="${sh2}" stroke-width="5" fill="none" stroke-linecap="round" opacity=".7"/>`;
+  s += `<path d="M${f1(-sw * .55)},${f1(bot - 3)} Q${f1(-sw * .45)},${f1(bot - 9)} ${f1(-sw * .2)},${f1(bot - 13)}" stroke="${sh2}" stroke-width="2.2" fill="none" stroke-linecap="round" opacity=".8"/>`;
+  if (wear === 'hoodie') s += `<path d="M${f1(-sw * .85)},${f1(top)} Q0,${f1(top + 13)} ${f1(sw * .85)},${f1(top)}" stroke="${INK}" stroke-width="3" fill="${tone(col, -.14)}" stroke-linejoin="round"/><path d="M-3,${f1(top + 9)} l-1,10 M3,${f1(top + 9)} l1,10" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M${f1(-sw * .62)},${f1(bot - 13)} L${f1(sw * .62)},${f1(bot - 13)} Q${f1(sw * .5)},${f1(bot - 2)} ${f1(sw * .42)},${f1(bot - 2)} L${f1(-sw * .42)},${f1(bot - 2)} Q${f1(-sw * .5)},${f1(bot - 2)} ${f1(-sw * .62)},${f1(bot - 13)}Z" fill="${tone(col, -.1)}" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/>`;
+  if (wear === 'suit') s += `<path d="M-6,${f1(top)} L0,${f1(top + 20)} L6,${f1(top)}Z" fill="#fff" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/><path d="M-2.4,${f1(top + 4)} L2.4,${f1(top + 4)} L3.4,${f1(top + 24)} L0,${f1(top + 29)} L-3.4,${f1(top + 24)}Z" fill="${c.tie || '#d6453d'}" stroke="${INK}" stroke-width="2.2" stroke-linejoin="round"/><path d="M-6,${f1(top)} L-${f1(sw * .55)},${f1(top + 26)} M6,${f1(top)} L${f1(sw * .55)},${f1(top + 26)}" stroke="${INK}" stroke-width="2.2" stroke-linecap="round"/>`;
+  if (wear === 'tee') s += `<path d="M-7,${f1(top)} Q0,${f1(top + 7)} 7,${f1(top)}" stroke="${INK}" stroke-width="2.8" fill="none" stroke-linecap="round"/>`;
   return s;
 }
 
-// one character at one moment. st = {expr, pose, dir, look, open, blink, gazeX, hop, shake, t, talk, sit}
+// one character at one moment. st = {expr, pose, dir, look, open, blink, gazeX, hop, shake, t, talk, sit, lean}
 function drawChar(c, st) {
   const sz = SIZES[c.size] || SIZES.adult;
   const by = (st.sit ? sz.hip - 45 / sz.k * (sz === SIZES.kid ? .75 : 1) : 0) + st.breath;   // body offset: sitting drops the hips onto a 45 cm seat
   let s = '';
-  // legs
-  const hy = -sz.hip + by, legC = c.wear && c.wear !== 'dress' ? (c.pants || '#2b2d42') : INK, lw = c.wear && c.wear !== 'dress' ? 5.2 : 3.6;
+  // legs: tapered ink, or trousers with an ink rim
+  const hy = -sz.hip + by, pants = c.wear && c.wear !== 'dress';
+  const legC = c.pants || '#2b2d42';
+  const shoe = (fx, side) => { const k = sz === SIZES.kid ? .8 : 1, w = 9 * k; return `<path d="M${f1(fx - side * 4 * k)},0 C${f1(fx - side * 5 * k)},${f1(-7 * k)} ${f1(fx + side * 2 * k)},${f1(-8.5 * k)} ${f1(fx + side * 5 * k)},${f1(-5.5 * k)} C${f1(fx + side * w)},${f1(-4.5 * k)} ${f1(fx + side * (w + 4 * k))},${f1(-2.5 * k)} ${f1(fx + side * (w + 3 * k))},0.6 Z" fill="${c.shoes || INK}" stroke="${INK}" stroke-width="2" stroke-linejoin="round"/><path d="M${f1(fx)},${f1(-5.6 * k)} Q${f1(fx + side * 4 * k)},${f1(-6.4 * k)} ${f1(fx + side * 7 * k)},${f1(-4.6 * k)}" stroke="#fff" stroke-width="1.6" fill="none" opacity=".45" stroke-linecap="round"/>`; };
   for (const side of [-1, 1]) {
     const hx = side * sz.legs * .8;
-    if (st.sit) {
-      const kx = side * (sz.legs + 6), ky = hy + 4, fx = side * (sz.legs + 4);
-      s += `<path d="M${hx},${hy} L${kx},${ky} L${fx},-2" stroke="${legC}" stroke-width="${lw}" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
-      s += ell(fx + side * 4, -2, 7, 3.6, INK, { stroke: false });
-    } else {
-      const fx = side * (sz.legs + 2);
-      s += `<path d="M${hx},${hy} L${fx},-3" stroke="${legC}" stroke-width="${lw}" stroke-linecap="round"/>`;
-      if (lw > 4) s += `<path d="M${fx * .97},-10 L${fx},-3" stroke="${INK}" stroke-width="3.6" stroke-linecap="round"/>`;
-      s += ell(fx + side * 4, -2.5, 7.5, 3.8, INK, { stroke: false });
-    }
+    const pts = st.sit ? [[hx, hy], [side * (sz.legs + 6), hy + 4], [side * (sz.legs + 4), -4]] : [[hx, hy], [side * (sz.legs + 1.5), -4]];
+    const fx = pts[pts.length - 1][0];
+    s += pants ? clothLimb(pts, 7.6, 5.4, legC) + taper([[fx, -9], [fx, -3]], 4.4, 4.2) : taper(pts, 5.8, 3.8);
+    s += shoe(fx, side);
   }
   const headDY = by + st.bob;
   const P0 = POSES[st.pose] || POSES.down;
-  s += `<g transform="translate(0,${f1(headDY)})">${hairBack(c, sz)}</g>`;
-  s += body(c, sz, by);
-  // neck
-  s += `<path d="M0,${-sz.sh + by} L0,${-sz.head + sz.r * .7 + headDY}" stroke="${INK}" stroke-width="3.6"/>`;
+  let up = `<g transform="translate(0,${f1(headDY)})">${hairBack(c, sz)}</g>`;
+  up += body(c, sz, by);
+  // a short, thick neck
+  up += taper([[0, -sz.sh + by + 2], [0, -sz.head + sz.r * .8 + headDY]], 6, 4.6);
   // arms
   const arms = [];
   for (const side of [-1, 1]) {
@@ -357,7 +422,6 @@ function drawChar(c, st) {
     let tgt, bend = P0.bend ?? 1;
     if (P0.toward) { tgt = isToward ? P0.toward : P0.away; if (!isToward) bend = P0.awayBend ?? 1; }
     else tgt = side < 0 ? P0.L : P0.R;
-    // targets are written for the right side; mirror x for the left (toward/away poses are written for dir +1)
     let [tx, ty] = P0.toward ? [tgt[0] * side, tgt[1]] : tgt;
     const ksz = sz.ua / 30;
     tx *= ksz; ty *= ksz;
@@ -373,23 +437,32 @@ function drawChar(c, st) {
     const [[ex, ey], [hx2, hy2]] = elbow(sx, sy, sx + tx, sy + ty, sz.ua, sz.fa, side, bend);
     arms.push({ side, sx, sy, ex, ey, hx: hx2, hy: hy2, isToward });
   }
-  const armPath = (a) => `<path d="M${f1(a.sx)},${f1(a.sy)} L${f1(a.ex)},${f1(a.ey)} L${f1(a.hx)},${f1(a.hy)}" stroke="${INK}" stroke-width="3.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+  const wear = c.wear || 'dress', col = c.outfit || INK;
+  const armPath = (a) => {
+    let o = taper([[a.sx, a.sy], [a.ex, a.ey], [a.hx, a.hy]], 5.6, 3.6);
+    const along = (k) => [lerp(a.sx, a.ex, k), lerp(a.sy, a.ey, k)];
+    if (wear === 'tee') o += clothLimb([[a.sx, a.sy], along(.42)], 9, 8, col);
+    if (wear === 'hoodie' || wear === 'suit') { const k = .86, w = [lerp(a.ex, a.hx, k), lerp(a.ey, a.hy, k)]; o += clothLimb([[a.sx, a.sy], [a.ex, a.ey], w], 8.4, 7, col); }
+    return o;
+  };
   const hand = (a) => {
-    if (P0.finger && a.isToward) {
-      const ang = Math.atan2(a.hy - a.ey, a.hx - a.ex);
-      return ell(a.hx, a.hy, 4.4, 4.4, INK, { stroke: false }) + `<path d="M${f1(a.hx)},${f1(a.hy)} L${f1(a.hx + Math.cos(ang) * 9)},${f1(a.hy + Math.sin(ang) * 9)}" stroke="${INK}" stroke-width="3" stroke-linecap="round"/>`;
-    }
-    if (P0.fists) return ell(a.hx, a.hy, 5.2, 5.2, INK, { stroke: false });
-    if (P0.palms) { let o = ell(a.hx, a.hy, 4, 4, INK, { stroke: false }); for (let k = -1; k <= 1; k++) { const an = -Math.PI / 2 + a.side * .5 + k * .45; o += `<path d="M${f1(a.hx)},${f1(a.hy)} l${f1(Math.cos(an) * 7)},${f1(Math.sin(an) * 7)}" stroke="${INK}" stroke-width="2.4" stroke-linecap="round"/>`; } return o; }
-    return ell(a.hx, a.hy, 4.2, 4.2, INK, { stroke: false });
+    const ang = Math.atan2(a.hy - a.ey, a.hx - a.ex) * 180 / Math.PI;
+    const g = (inner) => `<g transform="translate(${f1(a.hx)},${f1(a.hy)}) rotate(${f1(ang)})">${inner}</g>`;
+    const mitt = `<ellipse cx="3" cy="0" rx="5.6" ry="4.4" fill="${INK}"/><ellipse cx="1.5" cy="${f1(-a.side * 3.6)}" rx="3.4" ry="1.9" fill="${INK}" transform="rotate(${f1(-a.side * 35)} 1.5 ${f1(-a.side * 3.6)})"/>`;
+    if (P0.finger && a.isToward) return g(`<ellipse cx="2" cy="0" rx="5" ry="4.4" fill="${INK}"/><path d="M4,-1.2 L13,-1.6" stroke="${INK}" stroke-width="3.2" stroke-linecap="round"/><ellipse cx="0.5" cy="${f1(-a.side * 3.6)}" rx="3" ry="1.8" fill="${INK}"/>`);
+    if (P0.fists) return g(`<circle cx="2" cy="0" r="6" fill="${INK}"/><path d="M4,-3 l3,0 M4,0 l3.4,0 M4,3 l3,0" stroke="#fff" stroke-width="1" opacity=".5"/>`);
+    if (P0.palms) { let o = `<ellipse cx="2" cy="0" rx="4.6" ry="4.4" fill="${INK}"/>`; for (let k = -1.5; k <= 1.5; k++) { const an = k * .38; o += `<path d="M3,0 l${f1(Math.cos(an) * 9)},${f1(Math.sin(an) * 9)}" stroke="${INK}" stroke-width="2.6" stroke-linecap="round"/>`; } o += `<path d="M1,0 l${f1(2)},${f1(-a.side * 7)}" stroke="${INK}" stroke-width="2.6" stroke-linecap="round"/>`; return g(o); }
+    return g(mitt);
   };
   // head
   const { r } = sz, hy0 = -sz.head + headDY;
   let head = `<g transform="translate(${f1(st.shake)},${f1(headDY)})">`;
-  head += ell(0, -sz.head, r, r * 1.02, '#ffffff', { w: 3.4 });
-  head += `<path d="M${r * .55},${-sz.head - r * .75} A${r},${r * 1.02} 0 0 1 ${r * .55},${-sz.head + r * .78} A${r * 1.1},${r * 1.1} 0 0 0 ${r * .55},${-sz.head - r * .75}Z" fill="#e7e3ee" opacity=".9"/>`;
+  head += `<ellipse cx="0" cy="${-sz.head}" rx="${r}" ry="${f1(r * 1.07)}" fill="#ffffff" stroke="${INK}" stroke-width="4.6"/>`;
+  head += `<path d="M${f1(r * .45)},${f1(-sz.head - r * .88)} A${r},${f1(r * 1.07)} 0 0 1 ${f1(r * .45)},${f1(-sz.head + r * .93)} A${f1(r * 1.15)},${f1(r * 1.2)} 0 0 0 ${f1(r * .45)},${f1(-sz.head - r * .88)}Z" fill="#e6e2ee"/>`;
+  head += `<ellipse cx="0" cy="${-sz.head}" rx="${r}" ry="${f1(r * 1.07)}" fill="none" stroke="${INK}" stroke-width="4.6"/>`;
   head += hairFront(c, sz, st.look);
-  if (c.glasses) { const lx = st.look * r * .22; head += `<g fill="none" stroke="${INK}" stroke-width="2.6"><circle cx="${lx - r * .36}" cy="${-sz.head - r * .06}" r="${r * .26}"/><circle cx="${lx + r * .36}" cy="${-sz.head - r * .06}" r="${r * .26}"/><path d="M${lx - r * .1},${-sz.head - r * .08} L${lx + r * .1},${-sz.head - r * .08}"/></g>`; }
+  if (HAIR_SHINE[c.hair]) head += `<path d="M${f1(-r * .62)},${f1(-sz.head - r * .8)} Q${f1(-r * .28)},${f1(-sz.head - r * 1.14)} ${f1(r * .18)},${f1(-sz.head - r * 1.1)}" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" opacity=".3"/>`;
+  if (c.glasses) { const lx = st.look * r * .22; head += `<g fill="none" stroke="${INK}" stroke-width="3"><circle cx="${f1(lx - r * .36)}" cy="${f1(-sz.head - r * .06)}" r="${f1(r * .27)}"/><circle cx="${f1(lx + r * .36)}" cy="${f1(-sz.head - r * .06)}" r="${f1(r * .27)}"/><path d="M${f1(lx - r * .1)},${f1(-sz.head - r * .08)} L${f1(lx + r * .1)},${f1(-sz.head - r * .08)}"/></g>`; }
   head += face(c, sz, st.expr, st.look, st.open, st.blink, st.gazeX);
   head += '</g>';
   // marks around the head for big feelings
@@ -397,29 +470,32 @@ function drawChar(c, st) {
   const age = st.exprAge;
   if (st.expr === 'angry' || st.expr === 'yell') {
     const k = pop(age - .05), vx = r * .95, vy = hy0 - r * .95;
-    if (k > 0) marks += `<g transform="translate(${vx},${vy}) scale(${f1(k)})"><path d="M-7,-2 Q-2,-2 -2,-7 M2,-7 Q2,-2 7,-2 M7,2 Q2,2 2,7 M-2,7 Q-2,2 -7,2" stroke="#e8343b" stroke-width="3.4" fill="none" stroke-linecap="round"/></g>`;
+    if (k > 0) marks += `<g transform="translate(${f1(vx)},${f1(vy)}) scale(${f1(k)})"><path d="M-7,-2 Q-2,-2 -2,-7 M2,-7 Q2,-2 7,-2 M7,2 Q2,2 2,7 M-2,7 Q-2,2 -7,2" stroke="#e8343b" stroke-width="3.8" fill="none" stroke-linecap="round"/></g>`;
   }
   if (st.expr === 'shock') {
     const k = clamp(age / .15) * (1 - smooth(.6, 1, age));
-    for (let i = 0; i < 3; i++) { const a = -2.2 + i * .45, r0 = r * 1.35, r1 = r * (1.65 + .1 * k); if (k > 0) marks += `<path d="M${f1(Math.cos(a) * r0)},${f1(hy0 + Math.sin(a) * r0)} L${f1(Math.cos(a) * r1)},${f1(hy0 + Math.sin(a) * r1)}" stroke="${INK}" stroke-width="3" stroke-linecap="round" opacity="${f1(k)}"/>`; }
-    for (let i = 0; i < 3; i++) { const a = -.95 - i * .45, r0 = r * 1.35, r1 = r * (1.65 + .1 * k); if (k > 0) marks += `<path d="M${f1(-Math.cos(a) * r0)},${f1(hy0 + Math.sin(a) * r0)} L${f1(-Math.cos(a) * r1)},${f1(hy0 + Math.sin(a) * r1)}" stroke="${INK}" stroke-width="3" stroke-linecap="round" opacity="${f1(k)}"/>`; }
+    for (const m of [1, -1]) for (let i = 0; i < 3; i++) { const a = -2.2 + i * .45, r0 = r * 1.35, r1 = r * (1.68 + .1 * k); if (k > 0) marks += taper([[m * Math.cos(a) * r0, hy0 + Math.sin(a) * r0], [m * Math.cos(a) * r1, hy0 + Math.sin(a) * r1]], 1.5, 4.2, INK, ` opacity="${f1(k)}"`); }
   }
   if (st.expr === 'worried' || st.expr === 'tired') {
     const dy = ((age * 9) % 14);
-    marks += `<path d="M${r * 1.05},${f1(hy0 - r * .4 + dy)} q-5,8 0,10 q5,-2 0,-10Z" fill="#7cc8ff" stroke="${INK}" stroke-width="2"/>`;
+    marks += `<path d="M${f1(r * 1.05)},${f1(hy0 - r * .4 + dy)} q-5.5,8 0,11 q5.5,-3 0,-11Z" fill="#7cc8ff" stroke="${INK}" stroke-width="2.2" stroke-linejoin="round"/>`;
   }
-  if (st.expr === 'sad') marks += `<path d="M${st.look * r * .22 - r * .36},${f1(hy0 + r * .1)} l0,${f1(8 + 4 * Math.sin(st.t * 4))}" stroke="#7cc8ff" stroke-width="4" stroke-linecap="round"/>`;
+  if (st.expr === 'sad') marks += taper([[st.look * r * .22 - r * .36, hy0 + r * .12], [st.look * r * .22 - r * .38, hy0 + r * .12 + 9 + 4 * Math.sin(st.t * 4)]], 2.4, 4.6, '#7cc8ff');
   // props in the hands
   let held = '';
-  if (P0.phone) { const a = arms[0], b = arms[1], x = (a.hx + b.hx) / 2, y = (a.hy + b.hy) / 2; held = `<rect x="${f1(x - 7)}" y="${f1(y - 12)}" width="14" height="22" rx="3" fill="#2d2f3a" stroke="${INK}" stroke-width="2.4"/>`; }
-  if (P0.mug) { const a = arms.find((q) => q.isToward); held = `<path d="M${f1(a.hx - 6)},${f1(a.hy - 9)} h12 v12 q0,4 -4,4 h-4 q-4,0 -4,-4Z" fill="${c.mugColor || '#ff7a59'}" stroke="${INK}" stroke-width="2.4"/>`; }
+  if (P0.phone) { const a = arms[0], b = arms[1], x = (a.hx + b.hx) / 2, y = (a.hy + b.hy) / 2; held = `<rect x="${f1(x - 7.5)}" y="${f1(y - 13)}" width="15" height="24" rx="3.5" fill="#2d2f3a" stroke="${INK}" stroke-width="2.6"/><rect x="${f1(x - 5)}" y="${f1(y - 10)}" width="10" height="17" rx="1.5" fill="#7fd0ff" opacity=".85"/>`; }
+  if (P0.mug) { const a = arms.find((q) => q.isToward); held = `<path d="M${f1(a.hx - 7)},${f1(a.hy - 10)} h14 v13 q0,4.5 -4.5,4.5 h-5 q-4.5,0 -4.5,-4.5Z" fill="${c.mugColor || '#ff7a59'}" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/><path d="M${f1(a.hx - 4)},${f1(a.hy - 15)} q-2,-3 0,-6 M${f1(a.hx + 2)},${f1(a.hy - 15)} q-2,-3 0,-6" stroke="#fff" stroke-width="2" fill="none" opacity=".7" stroke-linecap="round"/>`; }
   let armsS = '';
-  if (P0.crossed) { armsS = arms.map(armPath).join('') + `<path d="M${f1(-sz.sw - 3)},${f1(-sz.sh + by + 32)} L${f1(sz.sw + 3)},${f1(-sz.sh + by + 28)}" stroke="${INK}" stroke-width="8" stroke-linecap="round"/>`; }
-  else armsS = arms.map((a) => armPath(a) + hand(a)).join('');
-  // for facepalm / think the hand goes over the head, so draw the arm after it
+  if (P0.crossed) {
+    armsS = arms.map(armPath).join('');
+    const ya = -sz.sh + by + 30;
+    armsS += wear === 'dress' ? taper([[-sz.sw - 4, ya + 2], [sz.sw + 4, ya - 2]], 9, 9) : clothLimb([[-sz.sw - 4, ya + 2], [sz.sw + 4, ya - 2]], 9, 9, col);
+  } else armsS = arms.map((a) => armPath(a) + hand(a)).join('');
   const overHead = st.pose === 'facepalm' || st.pose === 'think' || st.pose === 'phone' || st.pose === 'coffee';
-  s += overHead ? head + armsS + held : armsS + held + head;
-  return s + marks;
+  up += overHead ? head + armsS + held : armsS + held + head;
+  // the upper body leans toward whoever they face and sways a little at the hips
+  s += `<g transform="rotate(${f1(st.lean || 0)} 0 ${f1(hy)}) translate(${f1(st.sway || 0)},0)">${up}${marks}</g>`;
+  return s;
 }
 
 // a character placed in the room: feet at (x, z) metres, size scaled by depth
@@ -474,7 +550,12 @@ const ROOMS = {
       s += poly([[LX, 0, -1.3], [LX, 0, SZ], [LX, RH, SZ], [LX, RH, -1.3]], tone(pal.back, -.12));
       s += poly([[LX, 0, SZ], [-RW, 0, SZ], [-RW, RH, SZ], [LX, RH, SZ]], tone(pal.back, .12));
       s += poly(onBack(-2.65, -1.95, 1.3, 2.4, SZ - .001), '#cfeaff') + line3([-2.3, 1.3, SZ - .002], [-2.3, 2.4, SZ - .002], INK, 3);
-      s += poly(onBack(-2.8, -2.5, 1.05, 2.55, SZ - .01), pal.accent, { w: 3 }) + line3([-2.9, 2.6, SZ - .02], [-1.85, 2.6, SZ - .02], INK, 4);
+      s += lightPool(-2.3, 1.85, SZ - .05, .8, .7, .5, '#ffffff');
+      for (const [a, b] of [[-2.85, -2.5], [-2.1, -1.8]]) {
+        s += poly(onBack(a, b, 1.0, 2.58, SZ - .01), pal.accent, { w: 3 });
+        for (const k of [.3, .62]) s += line3([lerp(a, b, k), 1.05, SZ - .012], [lerp(a, b, k), 2.55, SZ - .012], tone(pal.accent, -.25), 3);
+      }
+      s += line3([-2.95, 2.6, SZ - .02], [-1.75, 2.6, SZ - .02], INK, 5);
       s += poly(onFloor(-2.9, -1.6, .6, 2.0, .004), tone(pal.left, .45), { w: 3 });
       s += sofaBox(-2.75, -1.75, 1.35, 1.95, tone(pal.back, -.3));
       return s;
@@ -517,7 +598,12 @@ const ROOMS = {
     const monitor = (x) => box(x - .05, x + .05, .76, 1.0, deskZ - .02, deskZ + .02, '#2d2f3a') + box(x - .24, x + .24, 1.0, 1.3, deskZ - .04, deskZ, '#2d2f3a', { top: '#4a4d5c' });
     return {
       side: '', room, spots: { desk: [0, deskZ + .26, true], left: [-.65, .5], right: [.65, .5], center: [0, .7], back: [-.7, 1.5], door: [1.05, 1.4] },
-      props: [{ z: deskZ - .36, svg: desk(0) + monitor(.3) }],
+      props: [
+        { z: deskZ + .45, svg: rrect(-.27, .27, .55, 1.32, deskZ + .45, .08, '#33384d') + rrect(-.04, .04, .2, .56, deskZ + .45, .01, '#22252f', 3) },
+        { z: deskZ - .36, svg: shadow(0, deskZ - .1, 1.4, .6, .28) + desk(0) + lightPool(.3, 1.15, deskZ + .05, .45, .3, .55, '#9fdcff') + monitor(.3) +
+          poly(onFloor(-.48, -.2, deskZ - .3, deskZ - .1, .762), '#ffffff', { w: 2.5 }) + poly(onFloor(-.44, -.16, deskZ - .26, deskZ - .02, .764), '#f4f1e6', { w: 2.5 }) +
+          box(-.05, .05, .76, .88, deskZ - .3, deskZ - .22, '#ff7a59') },
+      ],
       tick(t) {
         const g = $('leds'); if (!g) return; let s = '';
         for (let i = 0; i < 8; i++) { const on = hash(Math.floor(t * 6) + i * 13, 9) > .45; const [x, y] = P(.98 + (i % 2) * .2, .5 + Math.floor(i / 2) * .25, 2.0); s += ell(x, y, 5, 4, on ? (i % 3 ? '#4be37a' : '#ffb21c') : '#1d2030', { w: 1.5 }); }
@@ -537,17 +623,25 @@ const ROOMS = {
     // fridge on the right, a kettle and a toaster on the counter
     room += box(1.0, 1.5, 0, 2.0, 1.2, 1.85, '#eef2f5', { side: '#cfd8de' }) + line3([1.0, 1.25, 1.2], [1.0, 1.25, 1.85], INK, 3);
     { const [x, y] = P(1.02, 1.5, 1.2); room += `<rect x="${x - 4}" y="${y - 30}" width="8" height="60" rx="4" fill="#9aa5ad" stroke="${INK}" stroke-width="3"/>`; }
+    room += line3([1.0, 1.3, 1.2], [1.5, 1.3, 1.2], INK, 3);
+    for (const [y, z, c] of [[1.6, 1.4, '#ff5f7e'], [1.75, 1.6, '#ffd21c'], [1.0, 1.5, '#2c6bd8']]) { const [x, yy] = P(1.0, y, z); room += ell(x, yy, 6, 7, c, { w: 2.5 }); }
     room += box(-1.1, -.8, .9, 1.12, RD - .45, RD - .2, '#e8505b') + box(.7, 1.0, .9, 1.1, RD - .45, RD - .25, '#b9c2c9');
     room += ceilingLamp(0, 1.1);
     // a calendar on the left wall
     room += poly(onLeft(.2, .8, 1.4, 2.1, -RW + .01), '#fff') + poly(onLeft(.2, .8, 1.95, 2.1, -RW + .02), pal.accent, { w: 3 });
-    room += box(-.5, .5, .7, .76, 1.0, 1.6, '#d59a62') + [[-.45, 1.05], [.39, 1.05], [-.45, 1.5], [.39, 1.5]].map(([x, z]) => box(x, x + .06, 0, .7, z, z + .05, '#9a6438')).join('');
+    room += shadow(0, 1.3, 1.3, .8, .25) + box(-.5, .5, .7, .76, 1.0, 1.6, '#d59a62') + [[-.45, 1.05], [.39, 1.05], [-.45, 1.5], [.39, 1.5]].map(([x, z]) => box(x, x + .06, 0, .7, z, z + .05, '#9a6438')).join('');
     return { side: '', room, props: [], spots: { left: [-.6, .5], right: [.6, .5], center: [0, .6], back: [.2, 1.75], fridge: [.75, 1.4], table: [0, .75] } };
   },
 };
 const R = (ROOMS[SPEC.room] || ROOMS.home)();
 $('side').innerHTML = R.side;
 $('room').innerHTML = R.room;
+document.querySelector('#stage defs').insertAdjacentHTML('beforeend', DEFS);
+{ // a fine paper grain, made once
+  const cv = document.createElement('canvas'); cv.width = 540; cv.height = 960; const g = cv.getContext('2d'), im = g.createImageData(540, 960);
+  for (let i = 0; i < 540 * 960; i++) { const v = 150 + hash(i, 77) * 105; im.data[i * 4] = im.data[i * 4 + 1] = im.data[i * 4 + 2] = v; im.data[i * 4 + 3] = 255; }
+  g.putImageData(im, 0, 0); $('grain').setAttribute('href', cv.toDataURL('image/png'));
+}
 $('title').textContent = SPEC.title || '';
 if (!SPEC.title) $('title').style.display = 'none';
 
@@ -596,8 +690,10 @@ function shotFor(b, i) {
   if (kind === 'wide' || !b.who) return { z: 1.0, x: 540, y: 960 };
   const [hx, hy] = headOnScreen(b.who, b.who.x, b.who.z, b.who.sit);
   // someone far back needs a bigger push to fill the same part of the frame
-  const depth = clamp(scaleAt(.5) / scaleAt(b.who.z), 1, 1.7);
-  const z = Math.min(1.9, (kind === 'close' ? 1.5 : 1.2) * depth);
+  const depth = clamp(scaleAt(.5) / scaleAt(b.who.z), 1, 1.3);
+  // someone at the back with people in front of them: only a gentle push, or the front heads fill the frame
+  const blocked = CAST.some((o) => o !== b.who && o.z < b.who.z - .5);
+  const z = blocked ? 1.1 : Math.min(1.9, (kind === 'close' ? 1.5 : 1.2) * depth);
   return { z, x: hx, y: hy + 250 / z };
 }
 function camera(t) {
@@ -634,7 +730,10 @@ function renderAt(t) {
     const eAge = t - s.exprAt, pAge = t - s.poseAt;
     const hop = (s.expr === 'shock' ? 14 * Math.max(0, Math.sin(clamp(eAge / .3) * Math.PI)) : 0) + (talking ? 2.5 * pop(t - B.t) * (1 - clamp((t - B.t) / .4)) : 0);
     const shake = (s.expr === 'angry' || s.expr === 'yell') ? 3 * wobble(eAge, 60, 5) : 0;
+    const talkK = talking ? smooth(0, .25, t - B.t) * (1 - smooth(B.dur - .15, B.dur + .1, t - B.t)) : 0;
+    const lean = dir * (1.5 + 3.5 * talkK + ((s.expr === 'yell' || s.expr === 'angry') ? 3 * talkK : 0) + (s.pose === 'point' ? 2 : 0)) * (c.sit ? .5 : 1) + (s.expr === 'sad' || s.expr === 'tired' ? 0 : 0);
     const st = {
+      lean, sway: c.sit ? 0 : Math.sin(t * 1.3 + c.seed) * .9,
       t, expr: s.expr, exprAge: eAge, pose: s.pose, prevPose: s.prevPose, blend: smooth(0, .22, pAge), dir, look: dir * .45, gazeX: dir,
       open, blink: blinkPhase < .035 ? 1 : 0, talk: talking, hop, shake, squash: .06 * wobble(eAge, 26, 9),
       breath: Math.sin(t * 2.4 + c.seed) * .7, bob: (talking ? Math.sin(t * 9) * 1.2 : 0) + Math.sin(t * 2.4 + c.seed + .6) * .5, sit: c.sit,
@@ -659,7 +758,7 @@ function renderAt(t) {
       const first = wi, last = wi + ch.length - 1;
       if (idx >= first && idx <= last) {
         const chars = ch.reduce((n, w) => n + w.w.length + 1, 0);
-        say.style.fontSize = Math.min(94, Math.round(900 / (chars * .62))) + 'px';
+        say.style.fontSize = Math.min(104, Math.round(1000 / (chars * .62))) + 'px';
         html = ch.map((w, j) => { const a = t - B.wt[first + j]; if (a < 0) return `<span style="visibility:hidden">${w.w}</span>`; const k = pop(a); return `<span class="${w.hi ? 'hi' : ''}" style="transform:scale(${(.55 + .45 * k).toFixed(3)})">${w.w}</span>`; }).join('');
         break;
       }
@@ -669,7 +768,7 @@ function renderAt(t) {
   if (html !== lastSay) { say.innerHTML = html; lastSay = html; }
   // the title pops in at the start
   const tk = pop(t - .05);
-  $('title').style.transform = `scale(${(.7 + .3 * tk).toFixed(3)})`; $('title').style.opacity = clamp(t / .08).toFixed(2);
+  $('title').style.transform = `scale(${((.7 + .3 * tk) * .9).toFixed(3)},${(.7 + .3 * tk).toFixed(3)})`; $('title').style.opacity = clamp(t / .08).toFixed(2);
 }
 
 // ---- time: HyperFrames seeks the GSAP timeline; a setter on a dummy object draws the frame
