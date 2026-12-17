@@ -1,0 +1,686 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+@font-face{font-family:'Inter Tight';font-weight:800;src:url(fonts/inter-tight-latin-800-normal.woff2) format('woff2')}
+@font-face{font-family:'Inter Tight';font-weight:700;src:url(fonts/inter-tight-latin-700-normal.woff2) format('woff2')}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:1080px;height:1920px;overflow:hidden;background:#222}
+#root{position:relative;width:1080px;height:1920px;overflow:hidden;background:#222}
+#stage{position:absolute;left:0;top:0}
+.title{position:absolute;left:110px;width:860px;top:300px;text-align:center;font:800 76px/1.08 'Inter Tight',sans-serif;letter-spacing:-.01em;
+  color:#fff;-webkit-text-stroke:13px #141018;paint-order:stroke fill;text-wrap:balance}
+.say{position:absolute;left:90px;width:900px;top:1330px;text-align:center;font:800 94px/1.05 'Inter Tight',sans-serif;text-transform:uppercase;
+  color:#fff;-webkit-text-stroke:15px #141018;paint-order:stroke fill;letter-spacing:-.005em;white-space:nowrap}
+.say span{display:inline-block;margin:0 .12em;transform-origin:50% 70%}
+.say span.hi{color:var(--hi)}
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="__DURATION__" data-fps="30" data-width="1080" data-height="1920">
+<svg id="stage" width="1080" height="1920" viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9fd8ff"/><stop offset="1" stop-color="#e9f6ff"/></linearGradient>
+    <radialGradient id="lampglow" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#fff6d8" stop-opacity=".8"/><stop offset="1" stop-color="#fff6d8" stop-opacity="0"/></radialGradient>
+    <radialGradient id="vig" cx=".5" cy=".48" r=".75"><stop offset=".6" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#1a0f2a" stop-opacity=".28"/></radialGradient>
+  </defs>
+  <g id="world">
+    <g id="side"></g><g id="sideActors"></g>
+    <g id="room"></g>
+    <g id="actors"></g>
+  </g>
+  <rect width="1080" height="1920" fill="url(#vig)"/>
+</svg>
+<div class="title" id="title"></div>
+<div class="say" id="say"></div>
+<script src="vendor/gsap.min.js"></script>
+<script>
+(function () {
+const SPEC = __SPEC__;
+const DUR = Number(document.getElementById('root').dataset.duration);
+
+// ##################################################################################################
+// #  STYLE KIT   keep this part as it is; a new scene changes only SCENE at the bottom.            #
+// #  Everything drawn in renderAt(t) depends on t only, so any frame can be drawn on its own.      #
+// ##################################################################################################
+
+// ------------------------------------------------------------ maths
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, k) => a + (b - a) * k;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const pop = (age) => { if (age <= 0) return 0; const x = clamp(age / .22) - 1; return 1 + 2.4 * x ** 3 + 1.4 * x ** 2; };   // 0 -> overshoot -> 1
+const wobble = (a, f = 30, d = 7) => a > 0 ? Math.exp(-d * a) * Math.sin(f * a) : 0;
+const hash = (i, s = 0) => { let h = Math.imul((i | 0) ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(s | 0, 0xc2b2ae35); h ^= h >>> 13; h = Math.imul(h, 0x27d4eb2f); return ((h ^ h >>> 16) >>> 0) / 4294967296; };
+const f1 = (n) => (Math.round(n * 10) / 10).toString();
+const INK = '#17121d';
+const NS = 'http://www.w3.org/2000/svg';
+const $ = (id) => document.getElementById(id);
+
+// ------------------------------------------------------------ colour
+const hex = (c) => { c = c.replace('#', ''); return [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16)); };
+const tone = (c, k) => { const [r, g, b] = hex(c); const m = (v) => Math.round(k < 0 ? v * (1 + k) : v + (255 - v) * k); return '#' + [m(r), m(g), m(b)].map((v) => clamp(v, 0, 255).toString(16).padStart(2, '0')).join(''); };
+
+// ------------------------------------------------------------ the room camera: one-point perspective, metres
+// x right, y up from the floor, z away from the camera (0 is the front of the room). The eye sits high, like a sitcom set.
+const CAM = { cx: 540, cy: 820, F: 600, z0: 1.6, eye: 2.2 };
+const RW = 1.5, RH = 3.4, RD = 2.6, FRONT = -1.25;    // room half width, ceiling, back wall depth, how far the walls run past the frame
+const scaleAt = (z) => CAM.F / (z + CAM.z0);           // pixels per metre at depth z
+const P = (x, y, z) => { const s = scaleAt(z); return [CAM.cx + s * x, CAM.cy - s * (y - CAM.eye)]; };
+const pts = (list) => list.map((p) => P(...p).map(f1).join(',')).join(' ');
+const LW = 4;                                          // outline width of the room, px
+function poly(list, fill, o = {}) {
+  return `<polygon points="${pts(list)}" fill="${fill}" stroke="${o.stroke || INK}" stroke-width="${o.w ?? LW}" stroke-linejoin="round"${o.op != null ? ` opacity="${o.op}"` : ''}/>`;
+}
+function line3(a, b, color = INK, w = LW) { const [x1, y1] = P(...a), [x2, y2] = P(...b); return `<line x1="${f1(x1)}" y1="${f1(y1)}" x2="${f1(x2)}" y2="${f1(y2)}" stroke="${color}" stroke-width="${w}" stroke-linecap="round"/>`; }
+// flat rectangles on the room's planes
+const onBack = (x0, x1, y0, y1, z = RD) => [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]];
+const onLeft = (z0, z1, y0, y1, x = -RW) => [[x, y0, z0], [x, y0, z1], [x, y1, z1], [x, y1, z0]];
+const onRight = (z0, z1, y0, y1, x = RW) => [[x, y0, z0], [x, y0, z1], [x, y1, z1], [x, y1, z0]];
+const onFloor = (x0, x1, z0, z1, y = 0) => [[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]];
+// a solid box: the faces the camera can see, front last
+function box(x0, x1, y0, y1, z0, z1, c, o = {}) {
+  let s = '';
+  const top = o.top || tone(c, .25), side = o.side || tone(c, -.18);
+  if (x0 > 0) s += poly([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], side, o);
+  if (x1 < 0) s += poly([[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]], side, o);
+  if (y1 < CAM.eye) s += poly([[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]], top, o);
+  if (y0 > CAM.eye) s += poly([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], side, o);
+  s += poly([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]], c, o);
+  return s;
+}
+const ell = (x, y, rx, ry, fill, o = {}) => `<ellipse cx="${f1(x)}" cy="${f1(y)}" rx="${f1(rx)}" ry="${f1(ry)}" fill="${fill}"${o.stroke !== false ? ` stroke="${o.stroke || INK}" stroke-width="${o.w ?? LW}"` : ''}${o.op != null ? ` opacity="${o.op}"` : ''}/>`;
+// a soft floor shadow, centred at (x, z)
+function shadow(x, z, w, d = .22, op = .22) { const [px, py] = P(x, 0, z); const s = scaleAt(z); return ell(px, py, w * s / 2, d * s / 2 * .55, '#2a1440', { stroke: false, op }); }
+
+// ------------------------------------------------------------ palettes: left wall, back wall, right wall, floor, ceiling, trim
+const PALETTES = {
+  grape:  { left: '#6c3fd6', back: '#d2a8ee', right: '#f5b21f', floor: '#f4dfc4', ceil: '#e7d2f6', trim: '#f2f0f6', accent: '#e0569b', hi: '#ff9d1c' },
+  mint:   { left: '#1f9f86', back: '#bdebd9', right: '#ff8155', floor: '#f2e3c9', ceil: '#dcf4ea', trim: '#fbf8ef', accent: '#2c6bd8', hi: '#ffd21c' },
+  peach:  { left: '#ff7058', back: '#ffd2b6', right: '#3f73f0', floor: '#efe1cc', ceil: '#ffe7d8', trim: '#fffaf3', accent: '#14a37f', hi: '#ffd21c' },
+  ocean:  { left: '#2f5fe0', back: '#a9c8ff', right: '#ffc53a', floor: '#e9e0d1', ceil: '#d9e6ff', trim: '#f4f7ff', accent: '#ff5f7e', hi: '#ffb21c' },
+  night:  { left: '#2c2a6e', back: '#5b5aa8', right: '#8a3f9e', floor: '#7d6f86', ceil: '#3a3878', trim: '#c9c3e8', accent: '#ffcf4a', hi: '#ffcf4a' },
+};
+
+// ------------------------------------------------------------ the shell of a room (walls with optional holes)
+// holes: {left: [[z0, z1, y0, y1], ...], back: [[x0, x1, y0, y1], ...], right: [...]}
+function shell(pal, holes = {}) {
+  const pathOf = (outer, inner) => {
+    const d = (list) => 'M' + list.map((p) => P(...p).map(f1).join(',')).join('L') + 'Z';
+    return `<path d="${d(outer)}${inner.map(d).join('')}" fill-rule="evenodd" fill="${'%'}" stroke="${INK}" stroke-width="${LW}" stroke-linejoin="round"/>`;
+  };
+  let s = '';
+  s += poly([[-RW, RH, FRONT], [RW, RH, FRONT], [RW, RH, RD], [-RW, RH, RD]], pal.ceil);
+  s += poly(onFloor(-RW, RW, FRONT, RD), pal.floor);
+  s += pathOf(onBack(-RW, RW, 0, RH), (holes.back || []).map((h) => onBack(...h))).replace('%', pal.back);
+  s += pathOf(onLeft(FRONT, RD, 0, RH), (holes.left || []).map((h) => onLeft(...h))).replace('%', pal.left);
+  s += pathOf(onRight(FRONT, RD, 0, RH), (holes.right || []).map((h) => onRight(...h))).replace('%', pal.right);
+  // baseboards and a soft darker band where the walls meet the floor
+  s += poly(onBack(-RW, RW, 0, .1), pal.trim, { w: 3 });
+  s += poly(onLeft(FRONT, RD, 0, .1), tone(pal.left, .55), { w: 3 });
+  s += poly(onRight(FRONT, RD, 0, .1), tone(pal.right, .55), { w: 3 });
+  // a little shading in the corners, so the flat colours read as a room
+  s += poly([[-RW, 0, RD], [-RW, RH, RD], [-RW + .22, RH, RD], [-RW + .22, 0, RD]], '#000', { op: .06, stroke: 'none', w: 0 });
+  s += poly([[RW - .22, 0, RD], [RW - .22, RH, RD], [RW, RH, RD], [RW, 0, RD]], '#000', { op: .06, stroke: 'none', w: 0 });
+  return s;
+}
+// a framed opening: trim around a hole in a wall (the hole itself is cut in shell())
+function frameLeft(z0, z1, y0, y1, c, t = .09) { return poly(onLeft(z0 - t, z0, y0, y1 + t), c) + poly(onLeft(z1, z1 + t, y0, y1 + t), c) + poly(onLeft(z0 - t, z1 + t, y1, y1 + t), c); }
+function frameRight(z0, z1, y0, y1, c, t = .09) { return poly(onRight(z0 - t, z0, y0, y1 + t), c) + poly(onRight(z1, z1 + t, y0, y1 + t), c) + poly(onRight(z0 - t, z1 + t, y1, y1 + t), c); }
+function frameBack(x0, x1, y0, y1, c, t = .08) { return poly(onBack(x0 - t, x0, y0 - t, y1 + t), c) + poly(onBack(x1, x1 + t, y0 - t, y1 + t), c) + poly(onBack(x0 - t, x1 + t, y1, y1 + t), c) + poly(onBack(x0 - t, x1 + t, y0 - t, y0), c); }
+
+// ------------------------------------------------------------ props
+function ceilingLamp(x, z, r = .32) {
+  const [px, py] = P(x, RH, z), s = scaleAt(z);
+  return ell(px, py + 2, r * s * 1.9, r * s * .9, 'url(#lampglow)', { stroke: false }) +
+    `<path d="M${f1(px - r * s)},${f1(py)} Q${f1(px)},${f1(py + r * s * .62)} ${f1(px + r * s)},${f1(py)}Z" fill="#fff3cf" stroke="${INK}" stroke-width="${LW}"/>` +
+    ell(px, py, r * s, r * s * .2, '#c9a76b', { w: 3 }) + ell(px, py + r * s * .3, r * s * .1, r * s * .06, INK, { stroke: false });
+}
+function door(side, z0, z1, h, wood, frame) {
+  const R = side === 'right', on = R ? onRight : onLeft, fr = R ? frameRight : frameLeft, X = R ? RW - .002 : -RW + .002;
+  let s = poly(on(z0, z1, 0, h, X), wood);
+  const zi0 = lerp(z0, z1, .14), zi1 = lerp(z0, z1, .86);
+  s += poly(on(zi0, zi1, h * .56, h * .9, X), tone(wood, .55));                                 // a window in the door
+  for (let i = 1; i < 3; i++) s += line3([X, h * .56, lerp(zi0, zi1, i / 3)], [X, h * .9, lerp(zi0, zi1, i / 3)], INK, 3);
+  s += line3([X, h * .73, zi0], [X, h * .73, zi1], INK, 3);
+  s += poly(on(zi0, zi1, h * .12, h * .45, X), tone(wood, -.1), { w: 3 });                      // a panel
+  const [kx, ky] = P(X, h * .48, lerp(z0, z1, R ? .1 : .9)); s += ell(kx, ky, 6, 9, '#d9d2c6', { w: 3 });
+  return s + fr(z0, z1, 0, h, frame);
+}
+function shelfRight(z0, z1, y, wood) { return box(RW - .2, RW, y - .05, y, z0, z1, wood) + poly([[RW, y - .05, z0 + .05], [RW, y - .3, z0 + .05], [RW - .16, y - .05, z0 + .05]], tone(wood, -.2), { w: 3 }); }
+function vase(x, y, z, c = '#efe6d8') {
+  const [px, py] = P(x, y, z), s = scaleAt(z) * .01;
+  let o = `<path d="M${f1(px - 7 * s)},${f1(py)} C${f1(px - 14 * s)},${f1(py - 14 * s)} ${f1(px - 6 * s)},${f1(py - 24 * s)} ${f1(px - 4 * s)},${f1(py - 30 * s)} L${f1(px + 4 * s)},${f1(py - 30 * s)} C${f1(px + 6 * s)},${f1(py - 24 * s)} ${f1(px + 14 * s)},${f1(py - 14 * s)} ${f1(px + 7 * s)},${f1(py)}Z" fill="${c}" stroke="${INK}" stroke-width="3"/>`;
+  for (let i = 0; i < 7; i++) {
+    const a = -1.3 + i * .43, len = 26 + 10 * hash(i, 7), ex = px + Math.sin(a) * len * s, ey = py - 30 * s - Math.cos(a) * len * s;
+    o += `<path d="M${f1(px)},${f1(py - 29 * s)} Q${f1(px + Math.sin(a) * 6 * s)},${f1(py - 40 * s)} ${f1(ex)},${f1(ey)}" stroke="#4d8a3c" stroke-width="3" fill="none"/>`;
+    o += flower(ex, ey, 6 * s, ['#fff7e0', '#ffe27a', '#ffffff'][i % 3]);
+  }
+  return o;
+}
+function flower(x, y, r, c) { let o = ''; for (let k = 0; k < 5; k++) { const a = k * 1.2566; o += ell(x + Math.cos(a) * r, y + Math.sin(a) * r, r * .8, r * .8, c, { w: 2 }); } return o + ell(x, y, r * .55, r * .55, '#f3b524', { w: 2 }); }
+function plant(x, z, h = 1, pot = '#d9734a') {
+  const [px, py] = P(x, 0, z), s = scaleAt(z) * .01 * h;
+  let o = shadow(x, z, .5 * h);
+  for (let i = 0; i < 9; i++) {
+    const a = -1.2 + i * .3, len = (70 + 40 * hash(i, 3)) * s, tx = px + Math.sin(a) * len * .8, ty = py - 40 * s - Math.cos(a) * len;
+    o += `<path d="M${f1(px)},${f1(py - 40 * s)} Q${f1(px + Math.sin(a) * len * .2 - 10 * s)},${f1(ty + len * .3)} ${f1(tx)},${f1(ty)} Q${f1(px + Math.sin(a) * len * .5 + 12 * s)},${f1(ty + len * .5)} ${f1(px)},${f1(py - 40 * s)}Z" fill="${i % 2 ? '#3f9a4f' : '#5cb85f'}" stroke="${INK}" stroke-width="3"/>`;
+  }
+  return o + `<path d="M${f1(px - 26 * s)},${f1(py - 44 * s)} L${f1(px + 26 * s)},${f1(py - 44 * s)} L${f1(px + 19 * s)},${f1(py)} L${f1(px - 19 * s)},${f1(py)}Z" fill="${pot}" stroke="${INK}" stroke-width="${LW}" stroke-linejoin="round"/>`;
+}
+function shoes(x, z, c = '#9fd3ff') {
+  const [px, py] = P(x, 0, z), s = scaleAt(z) * .01;
+  const one = (dx, dy) => { const x = px + dx, y = py + dy; return `<path d="M${f1(x - 16 * s)},${f1(y)} C${f1(x - 17 * s)},${f1(y - 10 * s)} ${f1(x - 8 * s)},${f1(y - 13 * s)} ${f1(x - 2 * s)},${f1(y - 9 * s)} C${f1(x + 6 * s)},${f1(y - 6 * s)} ${f1(x + 16 * s)},${f1(y - 6 * s)} ${f1(x + 17 * s)},${f1(y)} Z" fill="${c}" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/><path d="M${f1(x - 16 * s)},${f1(y - 2 * s)} L${f1(x + 17 * s)},${f1(y - 2 * s)}" stroke="#fff" stroke-width="${f1(3 * s)}"/>`; };
+  return shadow(x, z, .4, .14, .15) + one(0, 0) + one(18 * s, 4 * s);
+}
+function rugFloor(x0, x1, z0, z1, c) { return poly(onFloor(x0, x1, z0, z1, .005), c, { w: 3 }) + poly(onFloor(x0 + .08, x1 - .08, z0 + .08, z1 - .08, .006), tone(c, .2), { w: 2 }); }
+function frameOnBack(x0, x1, y0, y1, draw) { return poly(onBack(x0, x1, y0, y1), '#fdf7ec') + draw(x0 + .05, x1 - .05, y0 + .05, y1 - .05); }
+function sofaBox(x0, x1, z0, z1, c) {   // a sofa seen from the front, seat at 0.45 m
+  return box(x0, x1, 0, .45, z0, z1, c) + box(x0, x1, .45, .95, z1 - .2, z1, tone(c, .08)) +
+    box(x0 - .12, x0 + .02, 0, .65, z0, z1, tone(c, -.05)) + box(x1 - .02, x1 + .12, 0, .65, z0, z1, tone(c, -.05));
+}
+
+// ##################################################################################################
+// #  CHARACTERS   round white heads, black ink hair and stick limbs, a filled body shape.           #
+// #  Drawn in centimetres, feet at (0, 0), y up is negative; scaled by the room depth they stand at. #
+// ##################################################################################################
+const SIZES = {             // head radius, head centre, shoulder height, hip height, shoulder half width, upper arm, forearm, leg spread
+  adult: { r: 24, head: 150, sh: 117, hip: 70, sw: 13, ua: 30, fa: 29, legs: 8, k: 1.3 },
+  tall:  { r: 24, head: 166, sh: 133, hip: 80, sw: 14, ua: 33, fa: 31, legs: 8, k: 1.36 },
+  kid:   { r: 23, head: 104, sh: 74, hip: 42, sw: 10, ua: 20, fa: 19, legs: 6, k: 1.2 },
+};
+// arm poses: hand targets relative to each shoulder, in cm, for the arm on the screen-left (L) and screen-right (R).
+// "toward" means the arm on the side the character faces (dir) and "away" the other one. bend: elbow goes out (1) or down (-1).
+const POSES = {
+  down:    { L: [-5, 55], R: [5, 55], bend: 1 },
+  hips:    { L: [3, 44], R: [-3, 44], bend: 1, elbowOut: 1.4 },
+  point:   { toward: [58, 4], away: [3, 44], awayBend: 1, finger: true },
+  shrug:   { L: [-30, -6], R: [30, -6], bend: -1, palms: true },
+  wave:    { toward: [20, -54], away: [5, 55], wave: true },
+  explain: { L: [-10, 30], R: [10, 30], bend: 1, talk: 1, palms: true },
+  crossed: { L: [24, 30], R: [-24, 30], bend: 1, crossed: true },
+  facepalm:{ toward: [-10, -30], away: [3, 44], awayBend: 1 },
+  think:   { toward: [-12, -6], away: [14, 30], awayBend: 1 },
+  fists:   { L: [-16, -20], R: [16, -20], bend: -1, shake: 1, fists: true },
+  phone:   { L: [6, 24], R: [-6, 24], bend: 1, phone: true },
+  cheer:   { L: [-36, -44], R: [36, -44], bend: -1, palms: true },
+  coffee:  { toward: [4, 18], away: [5, 55], mug: true },
+};
+const FACES = ['calm', 'happy', 'angry', 'sad', 'shock', 'smug', 'tired', 'worried', 'yell'];
+const BIG_EYES = { angry: 1, shock: 1, worried: 1, yell: 1 };
+
+// two-bone arm: returns the elbow for a hand target (law of cosines), bending outward or downward
+function elbow(sx, sy, hx, hy, a, b, side, bend) {
+  let dx = hx - sx, dy = hy - sy, d = Math.hypot(dx, dy) || 1;
+  const reach = a + b - .5; if (d > reach) { dx *= reach / d; dy *= reach / d; hx = sx + dx; hy = sy + dy; d = reach; }
+  const cosA = clamp((a * a + d * d - b * b) / (2 * a * d), -1, 1), A = Math.acos(cosA), base = Math.atan2(dy, dx);
+  // two answers; pick the one whose elbow sits out to the side (bend 1) or below the line (bend -1)
+  const e1 = [sx + a * Math.cos(base + A), sy + a * Math.sin(base + A)], e2 = [sx + a * Math.cos(base - A), sy + a * Math.sin(base - A)];
+  const score = (e) => bend > 0 ? e[0] * side : e[1];
+  return [score(e1) > score(e2) ? e1 : e2, [hx, hy]];
+}
+
+function hairBack(c, sz) {
+  const { r } = sz, y = -sz.head, hc = c.hairColor || INK;
+  switch (c.hair) {
+    case 'buns': return ell(-r * .95, y - r * .62, r * .42, r * .42, hc, { w: 3 }) + ell(r * .95, y - r * .62, r * .42, r * .42, hc, { w: 3 });
+    case 'bun': return ell(0, y - r * 1.12, r * .46, r * .4, hc, { w: 3 });
+    case 'bob': return `<path d="M${-r * 1.18},${y + r * .65} C${-r * 1.45},${y - r * 1.3} ${r * 1.45},${y - r * 1.3} ${r * 1.18},${y + r * .65} Q0,${y + r * .4} ${-r * 1.18},${y + r * .65}Z" fill="${hc}" stroke="${INK}" stroke-width="3"/>`;
+    case 'long': return `<path d="M${-r * 1.1},${y + r * 1.6} C${-r * 1.5},${y - r * 1.3} ${r * 1.5},${y - r * 1.3} ${r * 1.1},${y + r * 1.6} Q0,${y + r * 1.2} ${-r * 1.1},${y + r * 1.6}Z" fill="${hc}" stroke="${INK}" stroke-width="3"/>`;
+    case 'ponytail': return `<path d="M${r * .6},${y - r * .7} C${r * 1.9},${y - r * 1.1} ${r * 1.9},${y + r * .6} ${r * 1.35},${y + r * 1.1} C${r * 1.5},${y + r * .2} ${r * 1.2},${y - r * .2} ${r * .7},${y - r * .3}Z" fill="${hc}" stroke="${INK}" stroke-width="3"/>`;
+    default: return '';
+  }
+}
+function hairFront(c, sz, look) {
+  const { r } = sz, y = -sz.head, hc = c.hairColor || INK, lx = look * r * .12;
+  const cap = (d) => `<path d="${d}" fill="${hc}" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>`;
+  switch (c.hair) {
+    case 'buns': case 'bun': case 'ponytail':
+      return cap(`M${-r * 1.02},${y - r * .05} C${-r * 1.05},${y - r * 1.25} ${r * 1.05},${y - r * 1.25} ${r * 1.02},${y - r * .05} C${r * .7},${y - r * .7} ${lx + r * .1},${y - r * .62} ${lx},${y - r * .8} C${lx - r * .2},${y - r * .55} ${-r * .7},${y - r * .65} ${-r * 1.02},${y - r * .05}Z`);
+    case 'bob': case 'long':
+      return cap(`M${-r * 1.04},${y + r * .1} C${-r * 1.1},${y - r * 1.25} ${r * 1.1},${y - r * 1.25} ${r * 1.04},${y + r * .1} C${r * .9},${y - r * .35} ${r * .5},${y - r * .45} ${lx + r * .2},${y - r * .42} L${lx + r * .05},${y - r * .25} L${lx - r * .2},${y - r * .45} C${-r * .6},${y - r * .45} ${-r * .9},${y - r * .35} ${-r * 1.04},${y + r * .1}Z`);
+    case 'short': {
+      let d = `M${-r * 1.02},${y - r * .15} C${-r * 1.08},${y - r * 1.1} ${-r * .4},${y - r * 1.25} 0,${y - r * 1.2} C${r * .5},${y - r * 1.25} ${r * 1.08},${y - r * 1.05} ${r * 1.02},${y - r * .15}`;
+      for (let i = 0; i < 5; i++) { const x = r * (.8 - i * .4) + lx; d += ` L${x},${y - r * (.55 + .18 * (i % 2))}`; }
+      return cap(d + 'Z');
+    }
+    case 'spiky': {
+      let d = `M${-r * 1.02},${y - r * .05}`;
+      for (let i = 0; i <= 12; i++) { const a = Math.PI * (1.02 + .96 * i / 12), rr = r * (i % 2 ? 1.32 : 1.02); d += ` L${f1(Math.cos(a) * rr)},${f1(y + Math.sin(a) * rr)}`; }
+      d += ` L${r * 1.02},${y - r * .05}`;
+      for (let i = 0; i <= 6; i++) d += ` L${f1(r * (.85 - i * .28) + lx)},${f1(y - r * (i % 2 ? .62 : .4))}`;
+      return cap(d + 'Z');
+    }
+    case 'cap': {
+      const cc = c.cap || '#c4652e';
+      return cap(`M${-r * 1.02},${y - r * .1} L${-r * .9},${y - r * .45} L${r * .9},${y - r * .45} L${r * 1.02},${y - r * .1} Q0,${y - r * .3} ${-r * 1.02},${y - r * .1}Z`) +
+        `<path d="M${-r * 1.0},${y - r * .42} C${-r * 1.0},${y - r * 1.3} ${r * 1.0},${y - r * 1.3} ${r * 1.0},${y - r * .42}Z" fill="${cc}" stroke="${INK}" stroke-width="3"/>` +
+        `<path d="M${r * .2},${y - r * .46} Q${r * 1.3},${y - r * .62} ${r * 1.55},${y - r * .32} Q${r * 1.1},${y - r * .22} ${r * .2},${y - r * .38}Z" fill="${tone(cc, -.15)}" stroke="${INK}" stroke-width="3"/>`;
+    }
+    case 'bald': return `<path d="M${-r * .98},${y + r * .05} Q${-r * 1.05},${y - r * .35} ${-r * .8},${y - r * .5}" stroke="${c.hairColor || '#8a8592'}" stroke-width="5" fill="none" stroke-linecap="round"/><path d="M${r * .98},${y + r * .05} Q${r * 1.05},${y - r * .35} ${r * .8},${y - r * .5}" stroke="${c.hairColor || '#8a8592'}" stroke-width="5" fill="none" stroke-linecap="round"/>`;
+    default: return '';
+  }
+}
+
+// the face: eyes, brows, mouth, for one expression; open = 0..1 mouth while talking, blink = 0..1
+function face(c, sz, expr, look, open, blink, gazeX) {
+  const { r } = sz, y = -sz.head, lx = look * r * .22;
+  const ex = r * .36, ey = y - r * .06;
+  let s = '';
+  const big = BIG_EYES[expr] || c.eyes === 'big';
+  for (const side of [-1, 1]) {
+    const x = lx + side * ex;
+    if (blink > .5) { s += `<path d="M${x - r * .13},${ey} Q${x},${ey + r * .07} ${x + r * .13},${ey}" stroke="${INK}" stroke-width="3.2" fill="none" stroke-linecap="round"/>`; continue; }
+    if (big) {
+      const er = expr === 'shock' ? r * .27 : r * .22;
+      s += ell(x, ey, er * .92, er * (expr === 'angry' ? .9 : 1.08), '#fff', { w: 2.6 });
+      s += ell(x + gazeX * er * .35, ey + er * .1, er * .38, er * .42, INK, { stroke: false });
+      s += ell(x + gazeX * er * .35 - er * .12, ey - er * .08, er * .12, er * .12, '#fff', { stroke: false });
+    } else {
+      s += ell(x + gazeX * r * .05, ey, r * .085, r * .125, INK, { stroke: false });
+    }
+  }
+  // brows: [inner height, outer height] above the eye, in head radii
+  const B = { calm: null, happy: [.38, .4], angry: [.12, .42], sad: [.48, .3], shock: [.6, .56], smug: [.32, .4], tired: [.3, .3], worried: [.5, .32], yell: [.14, .44] }[expr];
+  if (B) for (const side of [-1, 1]) {
+    const x = lx + side * ex, xin = x - side * r * .2, xout = x + side * r * .2;
+    const yb = BIG_EYES[expr] ? ey - r * .12 : ey;
+    const w = expr === 'angry' || expr === 'yell' ? 5 : 3.4;
+    if (expr === 'smug' && side < 0) { s += `<path d="M${xin},${yb - r * .26} L${xout},${yb - r * .26}" stroke="${INK}" stroke-width="${w}" stroke-linecap="round"/>`; continue; }
+    s += `<path d="M${xin},${yb - r * B[0]} Q${x},${yb - r * Math.max(B[0], B[1]) - r * .05} ${xout},${yb - r * B[1]}" stroke="${INK}" stroke-width="${w}" fill="none" stroke-linecap="round"/>`;
+  }
+  // mouth
+  const mx = lx * 1.1, my = y + r * .48, mw = r * .32;
+  const shut = (d) => `<path d="${d}" stroke="${INK}" stroke-width="3.4" fill="none" stroke-linecap="round"/>`;
+  const hole = (w, h, top = 0) => `<path d="M${mx - w},${my - h * .3 + top} Q${mx},${my - h * .6 - top} ${mx + w},${my - h * .3 + top} Q${mx + w * 1.05},${my + h} ${mx},${my + h} Q${mx - w * 1.05},${my + h} ${mx - w},${my - h * .3 + top}Z" fill="#2a0f18" stroke="${INK}" stroke-width="2.6"/>` +
+    (h > r * .18 ? ell(mx, my + h * .62, w * .55, h * .28, '#e0566e', { stroke: false }) : '');
+  const shout = (w, h) => `<path d="M${mx - w},${my + h * .55} Q${mx},${my - h * 1.25} ${mx + w},${my + h * .55}Z" fill="#2a0f18" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/>` + ell(mx, my + h * .38, w * .42, h * .16, '#e0566e', { stroke: false });
+  if (expr === 'yell') return s + shout(mw * 1.1, r * .3 + open * r * .12);
+  if (expr === 'angry' && open > .08) return s + shout(mw * .9, r * .14 + open * r * .14);
+  if (expr === 'shock') return s + ell(mx, my + r * .05, mw * .45 + open * mw * .1, r * .16 + open * r * .08, '#2a0f18', { w: 2.6 });
+  if (open > .08) return s + hole(mw * (expr === 'angry' ? 1 : .8), r * .08 + open * r * .2, expr === 'angry' ? -r * .04 : 0);
+  switch (expr) {
+    case 'happy': return s + `<path d="M${mx - mw},${my - r * .05} Q${mx},${my + r * .32} ${mx + mw},${my - r * .05}Z" fill="#2a0f18" stroke="${INK}" stroke-width="2.8" stroke-linejoin="round"/>`;
+    case 'angry': return s + shut(`M${mx - mw * .8},${my + r * .1} Q${mx},${my - r * .1} ${mx + mw * .8},${my + r * .1}`);
+    case 'sad': return s + shut(`M${mx - mw * .7},${my + r * .12} Q${mx},${my - r * .08} ${mx + mw * .7},${my + r * .12}`);
+    case 'smug': return s + shut(`M${mx - mw * .7},${my + r * .02} Q${mx + mw * .2},${my + r * .12} ${mx + mw * .85},${my - r * .1}`);
+    case 'tired': return s + shut(`M${mx - mw * .55},${my + r * .05} L${mx + mw * .55},${my + r * .05}`);
+    case 'worried': return s + shut(`M${mx - mw * .7},${my + r * .06} Q${mx - mw * .35},${my - r * .04} ${mx},${my + r * .06} Q${mx + mw * .35},${my + r * .14} ${mx + mw * .7},${my + r * .04}`);
+    default: return s + shut(`M${mx - mw * .55},${my + r * .02} Q${mx},${my + r * .08} ${mx + mw * .55},${my + r * .02}`);
+  }
+}
+
+// the body shape between the shoulders and the hips
+function body(c, sz, by) {
+  const { sh, hip, sw } = sz, col = c.outfit || INK, wear = c.wear || 'dress';
+  const top = -sh + by, bot = -hip + by + 2;
+  const st = `stroke="${INK}" stroke-width="3" stroke-linejoin="round"`;
+  if (wear === 'dress') {
+    const hem = -hip + by + (sz === SIZES.kid ? 14 : 22);
+    return `<path d="M${-sw + 2},${top} Q0,${top - 4} ${sw - 2},${top} Q${sw + 2},${top + 18} ${sw * 2},${hem} Q0,${hem + 6} ${-sw * 2},${hem} Q${-sw - 2},${top + 18} ${-sw + 2},${top}Z" fill="${col}" ${st}/>`;
+  }
+  let s = `<path d="M${-sw - 2},${top + 2} Q0,${top - 4} ${sw + 2},${top + 2} L${sw + 3},${bot} Q0,${bot + 3} ${-sw - 3},${bot}Z" fill="${col}" ${st}/>`;
+  if (wear === 'hoodie') s += `<path d="M${-sw * .8},${top} Q0,${top + 12} ${sw * .8},${top}" stroke="${INK}" stroke-width="2.6" fill="${tone(col, -.12)}"/><path d="M${-sw * .6},${bot - 12} L${sw * .6},${bot - 12} L${sw * .45},${bot - 2} L${-sw * .45},${bot - 2}Z" fill="${tone(col, -.1)}" stroke="${INK}" stroke-width="2.4"/>`;
+  if (wear === 'suit') s += `<path d="M${-5},${top} L0,${top + 18} L5,${top}Z" fill="#fff" stroke="${INK}" stroke-width="2.4"/><path d="M-2,${top + 4} L2,${top + 4} L3,${top + 24} L0,${top + 28} L-3,${top + 24}Z" fill="${c.tie || '#d6453d'}" stroke="${INK}" stroke-width="2"/>`;
+  if (wear === 'tee') s += `<path d="M${-6},${top} Q0,${top + 6} ${6},${top}" stroke="${INK}" stroke-width="2.4" fill="none"/>`;
+  return s;
+}
+
+// one character at one moment. st = {expr, pose, dir, look, open, blink, gazeX, hop, shake, t, talk, sit}
+function drawChar(c, st) {
+  const sz = SIZES[c.size] || SIZES.adult;
+  const by = (st.sit ? sz.hip - 45 / sz.k * (sz === SIZES.kid ? .75 : 1) : 0) + st.breath;   // body offset: sitting drops the hips onto a 45 cm seat
+  let s = '';
+  // legs
+  const hy = -sz.hip + by, legC = c.wear && c.wear !== 'dress' ? (c.pants || '#2b2d42') : INK, lw = c.wear && c.wear !== 'dress' ? 5.2 : 3.6;
+  for (const side of [-1, 1]) {
+    const hx = side * sz.legs * .8;
+    if (st.sit) {
+      const kx = side * (sz.legs + 6), ky = hy + 4, fx = side * (sz.legs + 4);
+      s += `<path d="M${hx},${hy} L${kx},${ky} L${fx},-2" stroke="${legC}" stroke-width="${lw}" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+      s += ell(fx + side * 4, -2, 7, 3.6, INK, { stroke: false });
+    } else {
+      const fx = side * (sz.legs + 2);
+      s += `<path d="M${hx},${hy} L${fx},-3" stroke="${legC}" stroke-width="${lw}" stroke-linecap="round"/>`;
+      if (lw > 4) s += `<path d="M${fx * .97},-10 L${fx},-3" stroke="${INK}" stroke-width="3.6" stroke-linecap="round"/>`;
+      s += ell(fx + side * 4, -2.5, 7.5, 3.8, INK, { stroke: false });
+    }
+  }
+  const headDY = by + st.bob;
+  const P0 = POSES[st.pose] || POSES.down;
+  s += `<g transform="translate(0,${f1(headDY)})">${hairBack(c, sz)}</g>`;
+  s += body(c, sz, by);
+  // neck
+  s += `<path d="M0,${-sz.sh + by} L0,${-sz.head + sz.r * .7 + headDY}" stroke="${INK}" stroke-width="3.6"/>`;
+  // arms
+  const arms = [];
+  for (const side of [-1, 1]) {
+    const isToward = side === st.dir;
+    let tgt, bend = P0.bend ?? 1;
+    if (P0.toward) { tgt = isToward ? P0.toward : P0.away; if (!isToward) bend = P0.awayBend ?? 1; }
+    else tgt = side < 0 ? P0.L : P0.R;
+    // targets are written for the right side; mirror x for the left (toward/away poses are written for dir +1)
+    let [tx, ty] = P0.toward ? [tgt[0] * side, tgt[1]] : tgt;
+    const ksz = sz.ua / 30;
+    tx *= ksz; ty *= ksz;
+    if (P0.talk && st.talk) { tx += Math.sin(st.t * 7 + side) * 4; ty += Math.cos(st.t * 9 + side * 2) * 4; }
+    if (P0.wave && isToward) tx += Math.sin(st.t * 12) * 8;
+    if (P0.shake) { tx += Math.sin(st.t * 31 + side) * 2.5; ty += Math.sin(st.t * 27) * 2.5; }
+    if (st.blend && st.prevPose && st.blend < 1) {
+      const Q = POSES[st.prevPose] || POSES.down; let q;
+      if (Q.toward) { q = side === st.dir ? Q.toward : Q.away; q = [q[0] * side, q[1]]; } else q = side < 0 ? Q.L : Q.R;
+      tx = lerp(q[0] * ksz, tx, st.blend); ty = lerp(q[1] * ksz, ty, st.blend);
+    }
+    const sx = side * sz.sw, sy = -sz.sh + by + 3;
+    const [[ex, ey], [hx2, hy2]] = elbow(sx, sy, sx + tx, sy + ty, sz.ua, sz.fa, side, bend);
+    arms.push({ side, sx, sy, ex, ey, hx: hx2, hy: hy2, isToward });
+  }
+  const armPath = (a) => `<path d="M${f1(a.sx)},${f1(a.sy)} L${f1(a.ex)},${f1(a.ey)} L${f1(a.hx)},${f1(a.hy)}" stroke="${INK}" stroke-width="3.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+  const hand = (a) => {
+    if (P0.finger && a.isToward) {
+      const ang = Math.atan2(a.hy - a.ey, a.hx - a.ex);
+      return ell(a.hx, a.hy, 4.4, 4.4, INK, { stroke: false }) + `<path d="M${f1(a.hx)},${f1(a.hy)} L${f1(a.hx + Math.cos(ang) * 9)},${f1(a.hy + Math.sin(ang) * 9)}" stroke="${INK}" stroke-width="3" stroke-linecap="round"/>`;
+    }
+    if (P0.fists) return ell(a.hx, a.hy, 5.2, 5.2, INK, { stroke: false });
+    if (P0.palms) { let o = ell(a.hx, a.hy, 4, 4, INK, { stroke: false }); for (let k = -1; k <= 1; k++) { const an = -Math.PI / 2 + a.side * .5 + k * .45; o += `<path d="M${f1(a.hx)},${f1(a.hy)} l${f1(Math.cos(an) * 7)},${f1(Math.sin(an) * 7)}" stroke="${INK}" stroke-width="2.4" stroke-linecap="round"/>`; } return o; }
+    return ell(a.hx, a.hy, 4.2, 4.2, INK, { stroke: false });
+  };
+  // head
+  const { r } = sz, hy0 = -sz.head + headDY;
+  let head = `<g transform="translate(${f1(st.shake)},${f1(headDY)})">`;
+  head += ell(0, -sz.head, r, r * 1.02, '#ffffff', { w: 3.4 });
+  head += `<path d="M${r * .55},${-sz.head - r * .75} A${r},${r * 1.02} 0 0 1 ${r * .55},${-sz.head + r * .78} A${r * 1.1},${r * 1.1} 0 0 0 ${r * .55},${-sz.head - r * .75}Z" fill="#e7e3ee" opacity=".9"/>`;
+  head += hairFront(c, sz, st.look);
+  if (c.glasses) { const lx = st.look * r * .22; head += `<g fill="none" stroke="${INK}" stroke-width="2.6"><circle cx="${lx - r * .36}" cy="${-sz.head - r * .06}" r="${r * .26}"/><circle cx="${lx + r * .36}" cy="${-sz.head - r * .06}" r="${r * .26}"/><path d="M${lx - r * .1},${-sz.head - r * .08} L${lx + r * .1},${-sz.head - r * .08}"/></g>`; }
+  head += face(c, sz, st.expr, st.look, st.open, st.blink, st.gazeX);
+  head += '</g>';
+  // marks around the head for big feelings
+  let marks = '';
+  const age = st.exprAge;
+  if (st.expr === 'angry' || st.expr === 'yell') {
+    const k = pop(age - .05), vx = r * .95, vy = hy0 - r * .95;
+    if (k > 0) marks += `<g transform="translate(${vx},${vy}) scale(${f1(k)})"><path d="M-7,-2 Q-2,-2 -2,-7 M2,-7 Q2,-2 7,-2 M7,2 Q2,2 2,7 M-2,7 Q-2,2 -7,2" stroke="#e8343b" stroke-width="3.4" fill="none" stroke-linecap="round"/></g>`;
+  }
+  if (st.expr === 'shock') {
+    const k = clamp(age / .15) * (1 - smooth(.6, 1, age));
+    for (let i = 0; i < 3; i++) { const a = -2.2 + i * .45, r0 = r * 1.35, r1 = r * (1.65 + .1 * k); if (k > 0) marks += `<path d="M${f1(Math.cos(a) * r0)},${f1(hy0 + Math.sin(a) * r0)} L${f1(Math.cos(a) * r1)},${f1(hy0 + Math.sin(a) * r1)}" stroke="${INK}" stroke-width="3" stroke-linecap="round" opacity="${f1(k)}"/>`; }
+    for (let i = 0; i < 3; i++) { const a = -.95 - i * .45, r0 = r * 1.35, r1 = r * (1.65 + .1 * k); if (k > 0) marks += `<path d="M${f1(-Math.cos(a) * r0)},${f1(hy0 + Math.sin(a) * r0)} L${f1(-Math.cos(a) * r1)},${f1(hy0 + Math.sin(a) * r1)}" stroke="${INK}" stroke-width="3" stroke-linecap="round" opacity="${f1(k)}"/>`; }
+  }
+  if (st.expr === 'worried' || st.expr === 'tired') {
+    const dy = ((age * 9) % 14);
+    marks += `<path d="M${r * 1.05},${f1(hy0 - r * .4 + dy)} q-5,8 0,10 q5,-2 0,-10Z" fill="#7cc8ff" stroke="${INK}" stroke-width="2"/>`;
+  }
+  if (st.expr === 'sad') marks += `<path d="M${st.look * r * .22 - r * .36},${f1(hy0 + r * .1)} l0,${f1(8 + 4 * Math.sin(st.t * 4))}" stroke="#7cc8ff" stroke-width="4" stroke-linecap="round"/>`;
+  // props in the hands
+  let held = '';
+  if (P0.phone) { const a = arms[0], b = arms[1], x = (a.hx + b.hx) / 2, y = (a.hy + b.hy) / 2; held = `<rect x="${f1(x - 7)}" y="${f1(y - 12)}" width="14" height="22" rx="3" fill="#2d2f3a" stroke="${INK}" stroke-width="2.4"/>`; }
+  if (P0.mug) { const a = arms.find((q) => q.isToward); held = `<path d="M${f1(a.hx - 6)},${f1(a.hy - 9)} h12 v12 q0,4 -4,4 h-4 q-4,0 -4,-4Z" fill="${c.mugColor || '#ff7a59'}" stroke="${INK}" stroke-width="2.4"/>`; }
+  let armsS = '';
+  if (P0.crossed) { armsS = arms.map(armPath).join('') + `<path d="M${f1(-sz.sw - 3)},${f1(-sz.sh + by + 32)} L${f1(sz.sw + 3)},${f1(-sz.sh + by + 28)}" stroke="${INK}" stroke-width="8" stroke-linecap="round"/>`; }
+  else armsS = arms.map((a) => armPath(a) + hand(a)).join('');
+  // for facepalm / think the hand goes over the head, so draw the arm after it
+  const overHead = st.pose === 'facepalm' || st.pose === 'think' || st.pose === 'phone' || st.pose === 'coffee';
+  s += overHead ? head + armsS + held : armsS + held + head;
+  return s + marks;
+}
+
+// a character placed in the room: feet at (x, z) metres, size scaled by depth
+function placeChar(c, st, x, z) {
+  const [px, py] = P(x, 0, z), k = scaleAt(z) / 100 * (SIZES[c.size] || SIZES.adult).k * (c.scale || 1);
+  const hop = st.hop || 0, sq = st.squash || 0;
+  return shadow(x, z, st.sit ? .5 : .55, .26, .2 - hop * .002) +
+    `<g transform="translate(${f1(px)},${f1(py - hop * k)}) scale(${(k * (1 - sq * .5)).toFixed(4)},${(k * (1 + sq)).toFixed(4)})">${drawChar(c, st)}</g>`;
+}
+// where a character's head is on screen (for the camera)
+function headOnScreen(c, x, z, sit) {
+  const sz = SIZES[c.size] || SIZES.adult, k = scaleAt(z) / 100 * sz.k * (c.scale || 1);
+  const [px, py] = P(x, 0, z); return [px, py - (sz.head - (sit ? sz.hip - 45 / sz.k : 0)) * k];
+}
+
+// ------------------------------------------------------------ captions
+// the title stays up top the whole time; the spoken line pops in word by word, *starred* words in the highlight colour
+function captionWords(text) {
+  return text.trim().split(/\s+/).map((w) => { const hi = /^\*.*\*[.,!?…]*$/.test(w) || /^\*/.test(w) && /\*/.test(w.slice(1)); return { w: w.replace(/\*/g, ''), hi }; });
+}
+function chunk(words, max = 3, maxChars = 14) {
+  const out = []; let cur = [];
+  for (const w of words) {
+    const len = cur.reduce((a, b) => a + b.w.length + 1, 0) + w.w.length;
+    if (cur.length && (cur.length >= max || len > maxChars)) { out.push(cur); cur = []; }
+    cur.push(w);
+    if (/[.,!?…]$/.test(w.w)) { out.push(cur); cur = []; }
+  }
+  if (cur.length) out.push(cur);
+  // never leave one short word on its own after a longer chunk
+  for (let i = out.length - 1; i > 0; i--) {
+    const a = out[i - 1], b = out[i], len = [...a, ...b].reduce((n, w) => n + w.w.length + 1, 0);
+    if (b.length === 1 && len <= 22 && !/[.,!?…]$/.test(a[a.length - 1].w)) { out.splice(i - 1, 2, [...a, ...b]); }
+  }
+  return out;
+}
+
+// ##################################################################################################
+// #  SCENE   rooms, the cast and the beats come from the spec.                                     #
+// ##################################################################################################
+const pal = PALETTES[SPEC.palette] || PALETTES.grape;
+document.documentElement.style.setProperty('--hi', SPEC.highlight || pal.hi);
+
+// ---- rooms. Each returns {side, room, props: [{z, svg}], spots: {name: [x, z, sit]}}
+const ROOMS = {
+  home() {
+    const DZ0 = .1, DZ1 = 1.75, DH = 2.35;           // the opening on the left wall to the living room
+    const side = (() => {
+      const LX = -3.2;
+      const SZ = 2.25;                                   // the living room's back wall
+      let s = poly([[LX, 0, -1.3], [-RW, 0, -1.3], [-RW, 0, SZ], [LX, 0, SZ]], tone(pal.floor, -.06));
+      s += poly([[LX, 0, -1.3], [LX, 0, SZ], [LX, RH, SZ], [LX, RH, -1.3]], tone(pal.back, -.12));
+      s += poly([[LX, 0, SZ], [-RW, 0, SZ], [-RW, RH, SZ], [LX, RH, SZ]], tone(pal.back, .12));
+      s += poly(onBack(-2.65, -1.95, 1.3, 2.4, SZ - .001), '#cfeaff') + line3([-2.3, 1.3, SZ - .002], [-2.3, 2.4, SZ - .002], INK, 3);
+      s += poly(onBack(-2.8, -2.5, 1.05, 2.55, SZ - .01), pal.accent, { w: 3 }) + line3([-2.9, 2.6, SZ - .02], [-1.85, 2.6, SZ - .02], INK, 4);
+      s += poly(onFloor(-2.9, -1.6, .6, 2.0, .004), tone(pal.left, .45), { w: 3 });
+      s += sofaBox(-2.75, -1.75, 1.35, 1.95, tone(pal.back, -.3));
+      return s;
+    })();
+    let room = shell(pal, { left: [[DZ0, DZ1, 0, DH]] });
+    room += frameLeft(DZ0, DZ1, 0, DH, pal.accent);
+    room += door('right', .9, 1.75, 2.3, '#e9873c', pal.trim);
+    room += shelfRight(.0, .5, 1.25, '#b86a3a') + vase(RW - .1, 1.25, .25);
+    room += ceilingLamp(0, 1.2);
+    room += frameOnBack(-.75, -.15, 1.4, 2.05, (x0, x1, y0, y1) => poly(onBack(x0, x1, y0, y1), '#a7dcf5', { w: 2 }) + poly([[x0, y0, RD], [lerp(x0, x1, .45), y1 - .2, RD], [x1, y0, RD]], '#6bbf6a', { w: 2 }));
+    room += shoes(-.95, .1, '#ff8fb6');
+    room += rugFloor(-.7, .7, .9, 2.2, tone(pal.accent, .55));
+    return { side, room, props: [], spots: { sofa: [-2.25, 1.45, true], left: [-.55, .55], right: [.55, .55], center: [0, .75], back: [.3, 1.7], door: [1.05, 1.3] } };
+  },
+  office() {
+    let room = shell(pal, { back: [[-1.05, 1.05, 1.0, 2.6]] });
+    // the city through the window
+    let city = poly([[-1.4, .6, RD + .02], [1.4, .6, RD + .02], [1.4, 3.0, RD + .02], [-1.4, 3.0, RD + .02]], '#bfe6ff', { w: 0, stroke: 'none' });
+    for (let i = 0; i < 9; i++) { const x0 = -1.2 + i * .27, h = 1.4 + hash(i, 5) * 1.0; city += poly([[x0, .9, RD + .03], [x0 + .23, .9, RD + .03], [x0 + .23, h, RD + .03], [x0, h, RD + .03]], i % 2 ? '#8fb6dc' : '#a9c7e6', { w: 2 }); }
+    room = city + room;
+    room += frameBack(-1.05, 1.05, 1.0, 2.6, pal.trim);
+    for (let i = 1; i < 4; i++) room += line3([-1.05 + i * .525, 1.0, RD], [-1.05 + i * .525, 2.6, RD], pal.trim, 6);
+    // whiteboard with an old diagram on the left wall
+    room += poly(onLeft(-.4, 1.0, 1.1, 2.3, -RW + .01), '#fbfbf7');
+    const bx = -RW + .015, arrow = (a, b, col) => line3([bx, ...a], [bx, ...b], col, 3);
+    room += poly(onLeft(-.2, .15, 1.8, 2.1, bx), '#fff', { stroke: '#2c6bd8', w: 3 }) + poly(onLeft(.45, .8, 1.8, 2.1, bx), '#fff', { stroke: '#2c6bd8', w: 3 }) + poly(onLeft(.15, .5, 1.3, 1.55, bx), '#fff', { stroke: '#e8343b', w: 3 });
+    room += arrow([1.95, .15], [1.95, .45], '#2c6bd8') + arrow([1.8, -.02], [1.55, .2], '#e8343b') + arrow([1.8, .62], [1.55, .45], '#e8343b');
+    room += poly(onLeft(-.4, 1.0, 1.06, 1.1, -RW + .03), '#9a9aa6', { w: 2 });
+    // a clock and a door on the right wall
+    room += door('right', 1.1, 1.85, 2.25, '#d98a4a', pal.trim);
+    { const [cx, cy] = P(RW, 2.55, .5); room += ell(cx, cy, 24, 34, '#fff', { w: 4 }) + `<path d="M${cx},${cy} l0,-20 M${cx},${cy} l10,6" stroke="${INK}" stroke-width="3" stroke-linecap="round"/>`; }
+    // ceiling panels
+    for (const z of [.2, 1.5]) room += poly([[-.5, RH - .001, z], [.5, RH - .001, z], [.5, RH - .001, z + .6], [-.5, RH - .001, z + .6]], '#fffbe8');
+    room += plant(-1.2, 2.25, 1.2);
+    // an old server in the corner, lights blink in renderAt
+    room += box(.95, 1.45, 0, 1.6, 2.0, 2.55, '#3b3f52');
+    room += `<g id="leds"></g>`;
+    room += rugFloor(-1.0, 1.0, .2, 1.8, tone(pal.floor, -.12));
+    const deskZ = 1.75, desk = (x) => box(x - .55, x + .55, .7, .76, deskZ - .35, deskZ + .1, '#c98c55') + box(x - .52, x - .46, 0, .7, deskZ - .3, deskZ - .26, '#8d5a33') + box(x + .46, x + .52, 0, .7, deskZ - .3, deskZ - .26, '#8d5a33');
+    const monitor = (x) => box(x - .05, x + .05, .76, 1.0, deskZ - .02, deskZ + .02, '#2d2f3a') + box(x - .24, x + .24, 1.0, 1.3, deskZ - .04, deskZ, '#2d2f3a', { top: '#4a4d5c' });
+    return {
+      side: '', room, spots: { desk: [0, deskZ + .26, true], left: [-.65, .5], right: [.65, .5], center: [0, .7], back: [-.7, 1.5], door: [1.05, 1.4] },
+      props: [{ z: deskZ - .36, svg: desk(0) + monitor(.3) }],
+      tick(t) {
+        const g = $('leds'); if (!g) return; let s = '';
+        for (let i = 0; i < 8; i++) { const on = hash(Math.floor(t * 6) + i * 13, 9) > .45; const [x, y] = P(.98 + (i % 2) * .2, .5 + Math.floor(i / 2) * .25, 2.0); s += ell(x, y, 5, 4, on ? (i % 3 ? '#4be37a' : '#ffb21c') : '#1d2030', { w: 1.5 }); }
+        g.innerHTML = s;
+      },
+    };
+  },
+  kitchen() {
+    let room = shell(pal, { back: [[-.4, .5, 1.5, 2.4]] });
+    room = poly([[-.6, 1.3, RD + .02], [.7, 1.3, RD + .02], [.7, 2.6, RD + .02], [-.6, 2.6, RD + .02]], 'url(#sky)', { w: 0, stroke: 'none' }) + room;
+    room += frameBack(-.4, .5, 1.5, 2.4, pal.trim) + line3([.05, 1.5, RD], [.05, 2.4, RD], pal.trim, 6);
+    // counter along the back wall with doors, a sink under the window
+    room += box(-1.5, 1.5, 0, .9, RD - .6, RD, pal.trim, { top: '#cfc8bd' });
+    for (let i = 0; i < 5; i++) room += poly([[-1.42 + i * .58, .1, RD - .6], [-.94 + i * .58, .1, RD - .6], [-.94 + i * .58, .8, RD - .6], [-1.42 + i * .58, .8, RD - .6]], tone(pal.right, .35), { w: 3 });
+    room += poly(onFloor(-.3, .4, RD - .5, RD - .1, .905), '#9fb3c2', { w: 3 });
+    room += box(-1.5, -.6, 1.65, 2.35, RD - .35, RD, tone(pal.right, .35)) + box(.8, 1.5, 1.65, 2.35, RD - .35, RD, tone(pal.right, .35));
+    // fridge on the right, a kettle and a toaster on the counter
+    room += box(1.0, 1.5, 0, 2.0, 1.2, 1.85, '#eef2f5', { side: '#cfd8de' }) + line3([1.0, 1.25, 1.2], [1.0, 1.25, 1.85], INK, 3);
+    { const [x, y] = P(1.02, 1.5, 1.2); room += `<rect x="${x - 4}" y="${y - 30}" width="8" height="60" rx="4" fill="#9aa5ad" stroke="${INK}" stroke-width="3"/>`; }
+    room += box(-1.1, -.8, .9, 1.12, RD - .45, RD - .2, '#e8505b') + box(.7, 1.0, .9, 1.1, RD - .45, RD - .25, '#b9c2c9');
+    room += ceilingLamp(0, 1.1);
+    // a calendar on the left wall
+    room += poly(onLeft(.2, .8, 1.4, 2.1, -RW + .01), '#fff') + poly(onLeft(.2, .8, 1.95, 2.1, -RW + .02), pal.accent, { w: 3 });
+    room += box(-.5, .5, .7, .76, 1.0, 1.6, '#d59a62') + [[-.45, 1.05], [.39, 1.05], [-.45, 1.5], [.39, 1.5]].map(([x, z]) => box(x, x + .06, 0, .7, z, z + .05, '#9a6438')).join('');
+    return { side: '', room, props: [], spots: { left: [-.6, .5], right: [.6, .5], center: [0, .6], back: [.2, 1.75], fridge: [.75, 1.4], table: [0, .75] } };
+  },
+};
+const R = (ROOMS[SPEC.room] || ROOMS.home)();
+$('side').innerHTML = R.side;
+$('room').innerHTML = R.room;
+$('title').textContent = SPEC.title || '';
+if (!SPEC.title) $('title').style.display = 'none';
+
+// ---- the cast
+const CAST = (SPEC.cast || []).map((c, i) => {
+  let at = c.at;
+  if (typeof at === 'string') at = R.spots[at] || R.spots.center;
+  if (!at) at = [[-.55, .55], [.55, .55], [0, 1.2], [1.0, 1.4]][i] || [0, 1];
+  const sit = typeof c.at === 'string' && (R.spots[c.at] || [])[2] || !!c.sit;
+  return { ...c, i, x: at[0], z: at[1], sit, layer: c.at === 'sofa' ? 'side' : 'main', seed: i * 17 + 3 };
+});
+const byName = (n) => typeof n === 'number' ? CAST[n] : CAST.find((c) => c.name && c.name.toLowerCase() === String(n).toLowerCase());
+
+// ---- beats: who says what, faces and poses persist until changed
+const BEATS = [];
+{
+  let t = .35;
+  const state = CAST.map((c) => ({ expr: c.face || 'calm', pose: c.pose || 'down', since: 0, prevPose: 'down', poseAt: -9, exprAt: -9 }));
+  for (const b of SPEC.beats || []) {
+    const who = byName(b.who);
+    const words = captionWords(b.say || '');
+    const dur = b.dur || Math.max(1.1, .55 + words.length * .3);
+    const snap = state.map((s) => ({ ...s }));
+    const set = (c, v) => {
+      if (!c || !v) return; if (typeof v === 'string') v = FACES.includes(v) ? { face: v } : { pose: v };
+      const s = snap[c.i];
+      if (v.face && v.face !== s.expr) { s.expr = v.face; s.exprAt = t; }
+      if (v.pose && v.pose !== s.pose) { s.prevPose = s.pose; s.pose = v.pose; s.poseAt = t; }
+    };
+    if (who) set(who, { face: b.face, pose: b.pose });
+    for (const [n, v] of Object.entries(b.react || {})) set(byName(n), v);
+    snap.forEach((s, i) => { state[i] = s; });
+    const chunks = chunk(words);
+    // spread the words over the beat, longer words take longer
+    const t0 = t + .08, t1 = t + dur - .25, total = words.reduce((a, w) => a + 1 + w.w.length * .12, 0) || 1;
+    let acc = 0; const wt = words.map((w) => { const s = t0 + (t1 - t0) * acc / total; acc += 1 + w.w.length * .12; return s; });
+    BEATS.push({ t, dur, who, words, wt, chunks, state: snap, shot: b.shot, look: b.look, line: b });
+    t += dur + (b.pause || 0);
+  }
+}
+const TOTAL = BEATS.length ? BEATS[BEATS.length - 1].t + BEATS[BEATS.length - 1].dur : 3;
+
+// ---- camera: wide, or a push in on the speaker. "auto": wide for the first beat, then on whoever talks
+function shotFor(b, i) {
+  const kind = b.shot || (i === 0 ? 'wide' : (b.who ? (i % 3 === 0 ? 'wide' : 'speaker') : 'wide'));
+  if (kind === 'wide' || !b.who) return { z: 1.0, x: 540, y: 960 };
+  const [hx, hy] = headOnScreen(b.who, b.who.x, b.who.z, b.who.sit);
+  // someone far back needs a bigger push to fill the same part of the frame
+  const depth = clamp(scaleAt(.5) / scaleAt(b.who.z), 1, 1.7);
+  const z = Math.min(1.9, (kind === 'close' ? 1.5 : 1.2) * depth);
+  return { z, x: hx, y: hy + 250 / z };
+}
+function camera(t) {
+  let cur = { z: 1, x: 540, y: 960 }, prev = cur, at = 0;
+  BEATS.forEach((b, i) => { if (t >= b.t) { prev = i ? shotFor(BEATS[i - 1], i - 1) : cur; cur = shotFor(b, i); at = b.t; } });
+  const k = smooth(0, .32, t - at);
+  let z = lerp(prev.z, cur.z, k), x = lerp(prev.x, cur.x, k), y = lerp(prev.y, cur.y, k);
+  z *= 1 + .012 * t;                                                     // a slow drift in
+  // keep the frame inside the room picture
+  const hw = 540 / z, hh = 960 / z; x = clamp(x, hw, 1080 - hw); y = clamp(y, hh, 1920 - hh);
+  return { z, x, y };
+}
+
+// ---- one frame
+let lastSay = '';
+function renderAt(t) {
+  let bi = -1; BEATS.forEach((b, i) => { if (t >= b.t) bi = i; });
+  const B = BEATS[bi] || null;
+  const state = B ? B.state : CAST.map((c) => ({ expr: c.face || 'calm', pose: c.pose || 'down', prevPose: 'down', poseAt: -9, exprAt: -9 }));
+  const speaker = B && t < B.t + B.dur ? B.who : null;
+  // who is each one looking at: the speaker, or (for the speaker) the nearest other person
+  const main = [], side = [];
+  for (const c of CAST) {
+    const s = state[c.i];
+    const others = CAST.filter((o) => o !== c);
+    let target = speaker && speaker !== c ? speaker : others.sort((a, b) => Math.abs(a.x - c.x) - Math.abs(b.x - c.x))[0];
+    if (B && B.look && B.who === c) target = byName(B.look) || target;
+    const dir = c.dir || (target ? Math.sign(target.x - c.x) || 1 : 1);
+    const talking = speaker === c;
+    // the mouth flaps on each word
+    let open = 0;
+    if (talking) { const wi = B.wt.findLastIndex((w) => t >= w); if (wi >= 0) { const age = t - B.wt[wi]; open = Math.max(0, Math.sin(Math.min(age, .26) / .26 * Math.PI)) * (.6 + .4 * hash(wi, c.seed)); } }
+    const blinkPhase = (t * .37 + hash(c.i, 4)) % 1;
+    const eAge = t - s.exprAt, pAge = t - s.poseAt;
+    const hop = (s.expr === 'shock' ? 14 * Math.max(0, Math.sin(clamp(eAge / .3) * Math.PI)) : 0) + (talking ? 2.5 * pop(t - B.t) * (1 - clamp((t - B.t) / .4)) : 0);
+    const shake = (s.expr === 'angry' || s.expr === 'yell') ? 3 * wobble(eAge, 60, 5) : 0;
+    const st = {
+      t, expr: s.expr, exprAge: eAge, pose: s.pose, prevPose: s.prevPose, blend: smooth(0, .22, pAge), dir, look: dir * .45, gazeX: dir,
+      open, blink: blinkPhase < .035 ? 1 : 0, talk: talking, hop, shake, squash: .06 * wobble(eAge, 26, 9),
+      breath: Math.sin(t * 2.4 + c.seed) * .7, bob: (talking ? Math.sin(t * 9) * 1.2 : 0) + Math.sin(t * 2.4 + c.seed + .6) * .5, sit: c.sit,
+    };
+    (c.layer === 'side' ? side : main).push({ z: c.z, svg: placeChar(c, st, c.x, c.z) });
+  }
+  for (const p of R.props) main.push(p);
+  main.sort((a, b) => b.z - a.z); side.sort((a, b) => b.z - a.z);
+  $('actors').innerHTML = main.map((d) => d.svg).join('');
+  $('sideActors').innerHTML = side.map((d) => d.svg).join('');
+  if (R.tick) R.tick(t);
+  // camera, with a jolt when someone yells or is shocked
+  const cam = camera(t);
+  let jolt = 0; if (B) { const e = B.state.map((s) => s.expr); if (e.includes('yell') || e.includes('shock')) jolt = 6 * wobble(t - B.t, 40, 8); }
+  $('world').setAttribute('transform', `translate(540,${f1(960 + jolt)}) scale(${cam.z.toFixed(4)}) translate(${f1(-cam.x)},${f1(-cam.y)})`);
+  // the spoken caption: the current chunk, words pop in as they are said
+  const say = $('say');
+  let html = '';
+  if (B && t < B.t + B.dur + .05) {
+    let wi = 0, idx = B.wt.findLastIndex((w) => t >= w);
+    for (const ch of B.chunks) {
+      const first = wi, last = wi + ch.length - 1;
+      if (idx >= first && idx <= last) {
+        const chars = ch.reduce((n, w) => n + w.w.length + 1, 0);
+        say.style.fontSize = Math.min(94, Math.round(900 / (chars * .62))) + 'px';
+        html = ch.map((w, j) => { const a = t - B.wt[first + j]; if (a < 0) return `<span style="visibility:hidden">${w.w}</span>`; const k = pop(a); return `<span class="${w.hi ? 'hi' : ''}" style="transform:scale(${(.55 + .45 * k).toFixed(3)})">${w.w}</span>`; }).join('');
+        break;
+      }
+      wi += ch.length;
+    }
+  }
+  if (html !== lastSay) { say.innerHTML = html; lastSay = html; }
+  // the title pops in at the start
+  const tk = pop(t - .05);
+  $('title').style.transform = `scale(${(.7 + .3 * tk).toFixed(3)})`; $('title').style.opacity = clamp(t / .08).toFixed(2);
+}
+
+// ---- time: HyperFrames seeks the GSAP timeline; a setter on a dummy object draws the frame
+const clock = { _t: 0, get t() { return this._t; }, set t(v) { this._t = v; renderAt(v); } };
+const tl = gsap.timeline({ paused: true });
+tl.fromTo(clock, { t: 0 }, { t: DUR, duration: DUR, ease: 'none', immediateRender: true }, 0);
+window.__timelines = window.__timelines || {};
+window.__timelines['main'] = tl;
+window.addEventListener('hf-seek', (e) => renderAt(e.detail.time));
+renderAt(0);
+})();
+</script>
+</div>
+</body></html>
