@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+@font-face{font-family:'Heebo';font-weight:900;src:url(fonts/heebo-hebrew-900-normal.woff2) format('woff2');unicode-range:U+0307-0308,U+0590-05FF,U+200C-2010,U+20AA,U+25CC,U+FB1D-FB4F}
+@font-face{font-family:'Heebo';font-weight:900;src:url(fonts/heebo-latin-900-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:'Heebo';font-weight:800;src:url(fonts/heebo-hebrew-800-normal.woff2) format('woff2');unicode-range:U+0307-0308,U+0590-05FF,U+200C-2010,U+20AA,U+25CC,U+FB1D-FB4F}
+@font-face{font-family:'Heebo';font-weight:800;src:url(fonts/heebo-latin-800-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:1080px;height:1920px;overflow:hidden}
+#root{position:relative;width:1080px;height:1920px;overflow:hidden;font-family:'Heebo',sans-serif;
+  background:linear-gradient(180deg,var(--top) 0%,var(--top) 41%,var(--bg) 50%,var(--bg) 100%)}
+#c{position:absolute;left:0;top:0;width:1080px;height:1920px;display:block}
+#head{position:absolute;left:90px;right:90px;top:330px;display:flex;flex-direction:column;align-items:center;text-align:center}
+#badge{background:var(--accent);color:var(--top);font:900 50px/1 'Heebo';padding:16px 30px 18px;border-radius:6px;opacity:0;white-space:nowrap}
+#badge:empty{display:none}
+#l1{margin-top:34px;color:#fff;font:800 112px/1.05 'Heebo';opacity:0;white-space:nowrap}
+#l2{margin-top:8px;color:var(--accent);font:900 178px/1 'Heebo';opacity:0;transform-origin:50% 60%;white-space:nowrap}
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
+</head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="__DURATION__" data-fps="30" data-width="1080" data-height="1920">
+<canvas id="c" width="1080" height="1920"></canvas>
+<div id="head"><div id="badge" dir="auto"></div><div id="l1" dir="auto"></div><div id="l2" dir="auto"></div></div>
+<script type="module">
+import * as THREE from "three";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+
+const SPEC = __SPEC__;
+const W = 1080, H = 1920;
+window.__hf = window.__hf || {}; window.__hf.buildReady = window.__hf.buildReady || {};
+let built; window.__hf.buildReady.isometric = new Promise((r) => { built = r; });
+
+// =====================================================================================
+// STYLE KIT: an isometric low-poly diorama. Orthographic camera, flat-shaded blocks,
+// soft shadows, a floating slab of world on a flat colour. Keep this part as it is.
+// =====================================================================================
+const root = document.getElementById('root');
+root.style.setProperty('--bg', SPEC.bg); root.style.setProperty('--top', SPEC.top); root.style.setProperty('--accent', SPEC.accent);
+await Promise.all([document.fonts.load("900 100px Heebo", "Aא"), document.fonts.load("800 100px Heebo", "Aא")]);
+
+// --- maths: everything is a function of t, nothing remembers the last frame
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, k) => a + (b - a) * k;
+const smooth = (a, b, x) => { const k = clamp((x - a) / (b - a)); return k * k * (3 - 2 * k); };
+const easeOut = (k) => 1 - Math.pow(1 - clamp(k), 3);
+const easeIn = (k) => Math.pow(clamp(k), 3);
+const back = (k, s = 1.9) => { k = clamp(k); const c = s + 1; return 1 + c * Math.pow(k - 1, 3) + s * Math.pow(k - 1, 2); };
+const wobble = (dt, f = 9, d = 5) => dt < 0 ? 0 : Math.sin(dt * f) * Math.exp(-dt * d);
+const rng = (seed) => () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const track = (t, keys) => {                      // smooth curve through [[time, value], ...]
+  if (t <= keys[0][0]) return keys[0][1];
+  for (let i = 1; i < keys.length; i++) if (t <= keys[i][0]) {
+    const [t0, v0] = keys[i - 1], [t1, v1] = keys[i]; const k = smooth(t0, t1, t);
+    return Array.isArray(v0) ? v0.map((v, j) => lerp(v, v1[j], k)) : lerp(v0, v1, k);
+  }
+  return keys[keys.length - 1][1];
+};
+
+// --- materials and blocks
+const MATS = new Map();
+const mat = (c, o = {}) => {
+  const key = c + JSON.stringify(o);
+  if (!MATS.has(key)) MATS.set(key, new THREE.MeshStandardMaterial({ color: c, roughness: .85, metalness: 0, flatShading: true, ...o }));
+  return MATS.get(key);
+};
+const group = (parent, x = 0, y = 0, z = 0) => { const g = new THREE.Group(); g.position.set(x, y, z); if (parent) parent.add(g); return g; };
+function add(parent, geo, c, x = 0, y = 0, z = 0, o = {}) {
+  const m = new THREE.Mesh(geo, typeof c === 'string' || typeof c === 'number' ? mat(c) : c);
+  m.position.set(x, y, z); m.castShadow = o.cast !== false; m.receiveShadow = true;
+  if (o.rx) m.rotation.x = o.rx; if (o.ry) m.rotation.y = o.ry; if (o.rz) m.rotation.z = o.rz;
+  parent.add(m); return m;
+}
+// a box whose bottom sits at y (not its middle), with optional rounded edges
+const box = (p, w, h, d, c, x = 0, y = 0, z = 0, o = {}) =>
+  add(p, o.r ? new RoundedBoxGeometry(w, h, d, 2, o.r) : new THREE.BoxGeometry(w, h, d), c, x, y + h / 2, z, o);
+const cyl = (p, r, h, c, x = 0, y = 0, z = 0, o = {}) =>
+  add(p, new THREE.CylinderGeometry(o.r2 ?? r, r, h, o.seg || 10), c, x, y + h / 2, z, o);
+
+// --- stage: renderer, lights, orthographic camera
+function makeStage({ az = -22, el = 30, zoom = 13, target = [0, 0, 0], sun = [-0.55, 1, 0.75], light = 1 } = {}) {
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('c'), antialias: true, alpha: true });
+  renderer.setSize(W, H, false); renderer.setPixelRatio(1); renderer.setClearColor(0x000000, 0);
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  const scene = new THREE.Scene();
+  const hemi = new THREE.HemisphereLight(0xffffff, 0xb9b3a6, 1.55 * light); scene.add(hemi);
+  const key = new THREE.DirectionalLight(0xffffff, 1.9 * light);
+  key.position.set(...sun.map(v => v * 40)); key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
+  Object.assign(key.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, near: 1, far: 120 });
+  key.shadow.bias = -0.0005; key.shadow.normalBias = 0.03; key.shadow.radius = 4;
+  scene.add(key, key.target);
+  const fill = new THREE.DirectionalLight(0xfff3dc, .35 * light); fill.position.set(30, 10, 20); scene.add(fill);
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -200, 400);
+  const view = { az, el, zoom, target: [...target], shiftY: 0 };
+  function aim() {                                  // zoom = half the visible width in world units
+    const a = view.az * Math.PI / 180, e = view.el * Math.PI / 180, [tx, ty, tz] = view.target;
+    camera.position.set(tx + Math.sin(a) * Math.cos(e) * 100, ty + Math.sin(e) * 100, tz + Math.cos(a) * Math.cos(e) * 100);
+    camera.lookAt(tx, ty, tz);
+    const hw = view.zoom, hh = hw * H / W, s = view.shiftY * hh;   // shiftY > 0 moves the world down the screen
+    camera.left = -hw; camera.right = hw; camera.top = hh + s; camera.bottom = -hh + s; camera.updateProjectionMatrix();
+  }
+  return { renderer, scene, camera, key, hemi, view, render() { aim(); renderer.render(scene, camera); } };
+}
+
+// --- ground: the floating slab and the road
+function makeSlab(p, { w = 22, d = 10, x = 0, z = 0, top = '#f3f2ee', side = '#d9d6cd', h = .6 } = {}) {
+  const g = group(p, x, 0, z);
+  box(g, w, h, d, side, 0, -h, 0);
+  box(g, w - .02, .02, d - .02, top, 0, -.02, 0, { cast: false });
+  return g;
+}
+function makeRoad(p, { len = 90, d = 6, z = 8.6, y = -.3, c = '#5d6068', line = '#f4f4f0', dash = 2.2, gap = 2.6 } = {}) {
+  const g = group(p, 0, y, z);
+  box(g, len, .5, d, c, 0, -.5, 0, { cast: false });
+  box(g, len, .5, .05, '#4a4c53', 0, -.5, d / 2 + .02, { cast: false });       // darker front lip
+  for (let x = -len / 2; x < len / 2; x += dash + gap) box(g, dash, .02, .16, line, x, 0, 0, { cast: false });
+  for (const s of [-1, 1]) for (let x = -len / 2 + 1.3; x < len / 2; x += dash + gap) box(g, dash, .02, .12, line, x, 0, s * (d / 2 - .55), { cast: false });
+  g.lanes = [z - d / 4, z + d / 4];                    // far lane, near lane (world z)
+  g.surface = y;
+  return g;
+}
+
+// --- nature
+function makeTree(p, { x = 0, z = 0, h = 1.2, r = 1.35, c = '#7fa457', trunk = '#7a4f33', seed = 1 } = {}) {
+  const g = group(p, x, 0, z), R = rng(seed);
+  cyl(g, .16, h + .6, trunk, 0, 0, 0, { r2: .12, seg: 6 });
+  const geo = new THREE.IcosahedronGeometry(r, 1), pos = geo.attributes.position;
+  const seen = new Map();                         // move shared corners together so the crown stays closed
+  for (let i = 0; i < pos.count; i++) {
+    const k = [pos.getX(i), pos.getY(i), pos.getZ(i)].map(v => v.toFixed(3)).join();
+    if (!seen.has(k)) seen.set(k, .88 + R() * .24);
+    const s = seen.get(k); pos.setXYZ(i, pos.getX(i) * s, pos.getY(i) * s * 1.22, pos.getZ(i) * s);
+  }
+  geo.computeVertexNormals();
+  add(g, geo, c, 0, h + r * 1.1, 0);
+  return g;
+}
+function makeBush(p, { x = 0, z = 0, r = .7, c = '#6f9a4c', seed = 2 } = {}) {
+  const g = group(p, x, 0, z), R = rng(seed);
+  for (let i = 0; i < 2; i++) add(g, new THREE.IcosahedronGeometry(r * (.8 + R() * .3), 1), c, (i - .5) * r * .9, r * .6, (R() - .5) * r * .5);
+  return g;
+}
+
+// --- buildings. Each faces +z (the road). Origin at the middle of the footprint, on the ground.
+function makeShop(p, { x = 0, z = 0, w = 14, d = 6, h = 5, wall = '#eeede8', glass = '#2f3e52', frame = '#1f2936', door = '#5f7a8e',
+  roof = '#2c2e33', roofTop = '#3b3e45', blinds = true, units = 2 } = {}) {
+  const g = group(p, x, 0, z), parts = {};
+  box(g, w, h, d, wall, 0, 0, 0);                                       // white box
+  const fz = d / 2 + .01;
+  box(g, w - 1.2, h - .7, .08, glass, 0, 0, fz);                        // glass front
+  const n = 8, pw = (w - 1.2) / n;
+  for (let i = 0; i <= n; i++) box(g, .16, h - .7, .14, frame, -(w - 1.2) / 2 + i * pw, 0, fz + .02);
+  const doors = group(g, 0, 0, fz + .06); parts.doors = [];
+  for (const s of [-1, 1]) {
+    const dg = group(doors, s * pw / 2, 0, 0); parts.doors.push(dg);
+    box(dg, pw - .18, h - .9, .06, door, 0, 0, 0);
+    box(dg, .08, .9, .1, '#d7dde2', -s * (pw / 2 - .32), 1.6, .05);
+  }
+  if (blinds) for (let i = 0; i < n; i++) {
+    if (i === n / 2 - 1 || i === n / 2) continue;
+    for (let j = 0; j < 4; j++) for (let k = 0; k < 2; k++)
+      box(g, pw * .34, .07, .04, '#e9edf0', -(w - 1.2) / 2 + i * pw + pw * (.27 + k * .46), .7 + j * .48, fz + .06, { cast: false });
+  }
+  const top = group(g, 0, h, 0); parts.roof = top;                     // overhanging dark roof
+  box(top, w + 1.2, .55, d + 1.4, roof, 0, -.1, .25);
+  box(top, w + 1.0, .02, d + 1.2, roofTop, 0, .45, .25, { cast: false });
+  box(top, w + 1.1, .5, .3, '#202226', 0, -.62, d / 2 + .75);            // fascia that shades the glass
+  parts.units = [];
+  for (let i = 0; i < units; i++) {
+    const u = group(top, (i - (units - 1) / 2) * (w * .45), .45, -.2); parts.units.push(u);
+    box(u, 2.2, .55, 1.6, '#c7c9cc', 0, 0, 0);
+    cyl(u, .55, .04, '#3a3d42', 0, .55, 0, { seg: 12 });
+    for (let k = -2; k <= 2; k++) box(u, 1.0, .02, .05, '#8d9196', 0, .6, k * .18, { cast: false });
+  }
+  g.size = [w, h + .5, d];
+  return Object.assign(g, { parts });
+}
+function makeHouse(p, { x = 0, z = 0, w = 7, d = 6, h = 3.4, wall = '#f4efe6', roof = '#c8553d', door = '#3d5a73', win = '#2f3e52' } = {}) {
+  const g = group(p, x, 0, z);
+  box(g, w, h, d, wall, 0, 0, 0);
+  const rg = new THREE.CylinderGeometry(1, 1, 1, 3); rg.rotateZ(Math.PI / 2); rg.rotateX(Math.PI / 6);
+  const r = add(g, rg, roof, 0, h + .95, 0); r.scale.set(w + .8, 2.4, d / 1.6 + .5);
+  box(g, 1.2, 2.2, .1, door, 0, 0, d / 2 + .02);
+  for (const s of [-1, 1]) { box(g, 1.4, 1.2, .1, win, s * w * .3, 1.2, d / 2 + .02); box(g, 1.6, .12, .25, '#ffffff', s * w * .3, 1.12, d / 2 + .05); }
+  g.size = [w, h + 2.2, d];
+  return g;
+}
+function makeTower(p, { x = 0, z = 0, w = 6, d = 6, floors = 6, fh = 1.5, wall = '#e8e6e0', win = '#2f3e52', trim = '#2c2e33' } = {}) {
+  const g = group(p, x, 0, z), h = floors * fh;
+  box(g, w, h, d, wall, 0, 0, 0);
+  for (let f = 0; f < floors; f++) {
+    box(g, w - .8, fh * .55, .06, win, 0, f * fh + fh * .25, d / 2 + .01, { cast: false });
+    box(g, .06, fh * .55, d - .8, win, w / 2 + .01, f * fh + fh * .25, 0, { cast: false });
+    box(g, .06, fh * .55, d - .8, win, -w / 2 - .01, f * fh + fh * .25, 0, { cast: false });
+  }
+  box(g, w + .3, .35, d + .3, trim, 0, h, 0);
+  g.size = [w, h + .35, d];
+  return g;
+}
+
+// --- street things
+function makeLamp(p, { x = 0, z = 0, h = 4.2, c = '#33363c', bulb = '#fff4c2' } = {}) {
+  const g = group(p, x, 0, z);
+  cyl(g, .09, h, c, 0, 0, 0, { seg: 6 });
+  box(g, .12, .12, 1.1, c, 0, h - .12, .5);
+  box(g, .5, .16, .4, bulb, 0, h - .35, 1.0);
+  return g;
+}
+function makeBench(p, { x = 0, z = 0, c = '#a86b3c' } = {}) {
+  const g = group(p, x, 0, z);
+  box(g, 2, .12, .6, c, 0, .5, 0); box(g, 2, .5, .1, c, 0, .7, -.3);
+  for (const s of [-1, 1]) box(g, .1, .5, .5, '#33363c', s * .85, 0, 0);
+  return g;
+}
+// a sign on posts. text is drawn in Heebo, so Hebrew works. pop it with .scale
+function makeSign(p, text, { x = 0, y = 0, z = 0, w = 7, h = 1.8, c = '#ffc21a', ink = '#17181b', post = '#2c2e33', posts = 1.3 } = {}) {
+  const g = group(p, x, y, z);
+  for (const s of [-1, 1]) box(g, .14, posts, .14, post, s * w * .32, 0, 0);
+  box(g, w + .2, h + .2, .2, ink, 0, posts, 0);
+  const cv = document.createElement('canvas'); cv.width = 1024; cv.height = Math.round(1024 * h / w);
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = c; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = ink; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.direction = /[\u0590-\u05FF\u0600-\u06FF]/.test(text) ? 'rtl' : 'ltr';
+  let size = cv.height * .72; ctx.font = `900 ${size}px Heebo`;
+  while (ctx.measureText(text).width > cv.width * .88 && size > 10) { size -= 4; ctx.font = `900 ${size}px Heebo`; }
+  ctx.fillText(text, cv.width / 2, cv.height * .54);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+  add(g, new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex }), 0, posts + .1 + h / 2, .11, { cast: false });
+  return g;
+}
+
+// --- cars. Built facing +x. Use driveCar() to place one on a path.
+function makeCar(p, { body = '#ffc21a', glass = '#33465a', kind = 'hatch', lights = '#fffbe8' } = {}) {
+  const outer = group(p), g = group(outer), wheels = [];
+  const L = kind === 'van' ? 4.8 : 4.2, cabL = kind === 'van' ? 3.6 : 2.4, cabX = kind === 'van' ? -.35 : -.25;
+  box(g, L, 1.05, 2.0, body, 0, .38, 0, { r: .2 });
+  box(g, cabL, .95, 1.8, body, cabX, 1.3, 0, { r: .16 });
+  box(g, cabL - .3, .6, 1.84, glass, cabX, 1.42, 0);                       // side windows
+  box(g, cabL + .04, .6, 1.5, glass, cabX, 1.42, 0);                       // front and back
+  box(g, .2, .64, 1.86, body, cabX + (kind === 'van' ? .4 : .1), 1.4, 0);  // pillar between the windows
+  for (const s of [-1, 1]) {
+    box(g, .1, .2, .5, lights, L / 2 - .02, .9, s * .62, { cast: false });
+    box(g, .1, .18, .4, '#d6453b', -L / 2 + .02, .95, s * .66, { cast: false });
+  }
+  box(g, L + .12, .22, 2.04, '#3a3d42', 0, .3, 0);                         // bumpers
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    const wg = group(outer, sx * L * .31, .44, sz * .95);
+    add(wg, new THREE.CylinderGeometry(.44, .44, .34, 14), '#222428', 0, 0, 0, { rx: Math.PI / 2 });
+    add(wg, new THREE.CylinderGeometry(.2, .2, .36, 10), '#e8e8e8', 0, 0, sz * .01, { rx: Math.PI / 2, cast: false });
+    box(wg, .08, .3, .37, '#9a9da3', 0, -.15, 0, { cast: false });            // a spoke, so the turning shows
+    wheels.push(wg);
+  }
+  return { root: outer, body: g, wheels };
+}
+// x(t) is where the car is along the road; heading +1 drives right, -1 left. Spins wheels and leans on braking.
+function driveCar(car, t, xAt, { z = 0, y = 0, heading = -1, bounce = .03 } = {}) {
+  const x = xAt(t), h = 1 / 60;
+  const v = (xAt(t + h) - xAt(t - h)) / (2 * h), a = (xAt(t + h) - 2 * x + xAt(t - h)) / (h * h);
+  car.root.position.set(x, y, z);
+  car.root.rotation.y = heading > 0 ? 0 : Math.PI;
+  const dist = x * heading;
+  for (const w of car.wheels) w.rotation.z = -dist / .44;
+  car.body.rotation.z = clamp(-a * heading * .0035, -.07, .07);               // nose dips when it brakes
+  car.body.position.y = Math.abs(v) > .5 ? Math.abs(Math.sin(dist * 1.3)) * bounce : 0;
+  return { x, v, a };
+}
+// a smooth stop-and-go path: enter at x0, glide to stopX by t1, wait, leave to x2 by t3
+const stopAndGo = (x0, t0, stopX, t1, t2, x2, t3) => (t) =>
+  t < t1 ? lerp(x0, stopX, 1 - Math.pow(1 - clamp((t - t0) / (t1 - t0)), 2.2))
+    : t < t2 ? stopX : lerp(stopX, x2, Math.pow(clamp((t - t2) / (t3 - t2)), 2.2));
+const cruise = (x0, t0, x1, t1) => (t) => lerp(x0, x1, (t - t0) / (t1 - t0));
+
+// --- pop-ins: things grow out of the ground with an overshoot
+function popIn(obj, t, t0, dur = .45, { from = 'scale', drop = 6 } = {}) {
+  const k = (t - t0) / dur;
+  obj.visible = k > 0;
+  if (from === 'grow') { obj.scale.set(1, Math.max(.001, back(k)), 1); }
+  else if (from === 'drop') obj.position.y = (obj.userData.y0 ??= obj.position.y) + drop * (1 - easeOut(k));
+  else obj.scale.setScalar(Math.max(.001, back(k)));
+}
+const squash = (obj, dt, amt = .12) => { const s = wobble(dt, 18, 7) * amt; obj.scale.set(1 + s, 1 - s, 1 + s); };
+
+// --- the headline: badge, line 1 and the big line 2 (HTML, so any language and direction works)
+const els = { badge: document.getElementById('badge'), l1: document.getElementById('l1'), l2: document.getElementById('l2') };
+function headline(t, { badge = .15, l1 = .35, l2 = .85 } = {}) {
+  const a = smooth(badge, badge + .3, t);
+  els.badge.style.opacity = a; els.badge.style.transform = `translateY(${(1 - easeOut((t - badge) / .4)) * -30}px)`;
+  const b = smooth(l1, l1 + .35, t);
+  els.l1.style.opacity = b; els.l1.style.transform = `translateY(${(1 - easeOut((t - l1) / .45)) * 60}px)`;
+  const c = clamp((t - l2) / .4);
+  els.l2.style.opacity = smooth(l2, l2 + .12, t);
+  els.l2.style.transform = `scale(${c > 0 ? lerp(1.6, 1, back(c, 2.4)) : 1.6})`;
+}
+
+// =====================================================================================
+// SCENE: "a shop for rent". The world builds itself, a car pulls up, the sign pops on
+// the roof, the car drives off. Replace everything from here to the end for a new scene.
+// =====================================================================================
+els.badge.textContent = SPEC.badge || '';
+els.l1.textContent = SPEC.lines[0] || '';
+els.l2.textContent = SPEC.lines[1] || '';
+for (const [el, px] of [[els.l1, 112], [els.l2, 178]]) {            // long lines shrink to one line
+  let size = px; while (el.scrollWidth > 860 && size > 40) { size -= 4; el.style.fontSize = size + 'px'; }
+}
+
+const stage = makeStage({ az: -11, el: 27, zoom: 11.6, target: [0, 2, 3] });
+const { scene } = stage;
+stage.view.shiftY = .33;
+
+const world = group(scene);
+const slab = makeSlab(world, { w: 23, d: 11, z: 0 });
+const road = makeRoad(world, { z: 8.5, d: 6 });
+const shop = makeShop(world, { z: -.6, w: 14, d: 6.2, h: 5 });
+const trees = [makeTree(world, { x: -9.2, z: 2.2, seed: 3 }), makeTree(world, { x: 9.3, z: 2.0, seed: 8 })];
+const bushes = [makeBush(world, { x: -9.4, z: -3.2, seed: 5 }), makeBush(world, { x: 9.6, z: -3.4, seed: 9 })];
+const lamp = makeLamp(world, { x: -5.4, z: 4.5 });
+const sign = SPEC.sign ? makeSign(shop.parts.roof, SPEC.sign, { y: .45, z: 1.1, w: 7.2, h: 1.9, c: SPEC.accent, ink: SPEC.top }) : null;
+const car = makeCar(world, { body: SPEC.car });
+const car2 = makeCar(world, { body: SPEC.car2, kind: 'van' });
+
+const T = { slab: .1, shop: .45, roof: .75, units: 1.0, trees: 1.05, carIn: 1.0, stop: 2.5, sign: 2.75, go: 3.95, out: 5.4 };
+const carX = stopAndGo(30, T.carIn, 2.2, T.stop, T.go, -32, T.out);
+const car2X = cruise(-34, 2.1, 34, 5.6);
+
+function renderAt(t) {
+  headline(t);
+  // the world builds itself
+  const sk = easeOut((t - T.slab) / .55);
+  slab.position.y = -8 * (1 - sk); road.position.y = road.surface - 8 * (1 - easeOut((t - T.slab - .08) / .55));
+  slab.visible = road.visible = t >= T.slab;
+  popIn(shop, t, T.shop, .5, { from: 'grow' });
+  const rk = clamp((t - T.roof) / .35);
+  shop.parts.roof.position.y = shop.size[1] - .5 + 5 * (1 - easeOut(rk)) - (rk >= 1 ? wobble(t - T.roof - .35, 20, 8) * .12 : 0);
+  shop.parts.roof.visible = rk > 0;
+  shop.parts.units.forEach((u, i) => popIn(u, t, T.units + i * .12, .35));
+  trees.forEach((tr, i) => { popIn(tr, t, T.trees + i * .14, .5); tr.rotation.z = wobble(t - T.trees - i * .14 - .5, 6, 2.5) * .05; });
+  bushes.forEach((b, i) => popIn(b, t, T.trees + .2 + i * .1, .4));
+  popIn(lamp, t, T.trees + .3, .4, { from: 'grow' });
+  if (sign) { popIn(sign, t, T.sign, .45); sign.rotation.x = -wobble(t - T.sign - .3, 10, 4) * .12; }
+  // the doors slide open while the car waits
+  const open = smooth(T.stop + .2, T.stop + .6, t) * (1 - smooth(T.go - .4, T.go, t));
+  shop.parts.doors.forEach((d, i) => { d.position.x = (i ? 1 : -1) * (1.6 / 2 + open * 1.25); });
+  // traffic
+  driveCar(car, t, carX, { z: road.lanes[1], y: road.surface, heading: -1 });
+  car.root.visible = t > T.carIn;
+  driveCar(car2, t, car2X, { z: road.lanes[0], y: road.surface, heading: 1 });
+  car2.root.visible = t > 2.1;
+  // a slow push-in, the view swinging a little
+  stage.view.zoom = lerp(11.6, 10.9, easeOut(t / 6));
+  stage.view.az = lerp(-12, -8, smooth(0, 6, t));
+  stage.render();
+}
+
+built();
+window.addEventListener('hf-seek', (e) => renderAt(e.detail.time));
+renderAt(window.__hfThreeTime || 0);
+</script>
+</div>
+</body></html>
