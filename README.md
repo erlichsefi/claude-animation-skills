@@ -13,6 +13,7 @@ Type `/ps2 grandma outruns the cops` in Claude Code and get a finished vertical 
 | `/roblox` **new** | A blocky game-world story with one-word captions | `the floor is lava, at school` |
 | `/anthropic` **new** | A quiet launch film: one locked horizon, whole worlds cutting around it | `every horizon humans have crossed` |
 | `/vox` **new** | A paper-collage explainer: pop-up map, red yarn, highlighter | `why planes avoid Tibet` |
+| `/isometric` **new** | An isometric low-poly diorama ad: the little world builds itself, a car pulls up, a sign pops on the roof (Hebrew works) | `got a shop for rent?` |
 | `/low-poly` | PS1-era 3D with chunky pixels and wobbly edges | `the dog who waited at the station for 10 years` |
 | `/minecraft` | A voxel build that puts itself together block by block | `build a tiny cottage block by block` |
 | `/zach-3d-films` | A 3D cartoon "what if" explainer, timed to your voiceover (also `/zach-d-films`) | `could ancient armour stop an arrow?` |
@@ -74,7 +75,7 @@ kit/setup.sh                    one-time setup
 
 - [HyperFrames](https://github.com/heygen-com/hyperframes) by HeyGen renders the quick skills. [three.js](https://threejs.org) draws the 3D, [GSAP](https://gsap.com) drives the 2D animation and [Playwright](https://playwright.dev) runs the engines' headless Chrome. They are installed at setup, not included here.
 - The free voice is [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) and the word timings come from NVIDIA's Parakeet through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), both downloaded at setup.
-- The fonts are Inter, Inter Tight, Poppins, JetBrains Mono, Montserrat, Pixelify Sans, Newsreader, Archivo Black and Lora, all under the SIL Open Font License 1.1 (see the `OFL-*.txt` files in `kit/fonts`).
+- The fonts are Inter, Inter Tight, Poppins, JetBrains Mono, Montserrat, Pixelify Sans, Newsreader, Archivo Black, Heebo and Lora, all under the SIL Open Font License 1.1 (see the `OFL-*.txt` files in `kit/fonts`).
 - The map in `/vox` uses coastlines from [Natural Earth](https://www.naturalearthdata.com) and relief from NOAA's ETOPO1, both public domain.
 - The skills are named after the looks they make. They aren't affiliated with or endorsed by Sony, Electronic Arts, Roblox Corporation, Anthropic, Vox Media, Mojang, Kurzgesagt, Dan Koe or Zack D. Films, and they include no game files, logos or footage from them.
 
