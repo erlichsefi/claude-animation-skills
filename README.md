@@ -4,10 +4,15 @@ Type `/ps2 grandma outruns the cops` in Claude Code and get a finished vertical 
 
 ![All the styles, looping: ps2, sims, roblox, anthropic, vox, low-poly, minecraft, zach-3d-films, kurzgesagt, dan-koe, stick-figure, map-route, breakdown, graph, minimalistic-graphics](docs/all-styles.gif)
 
+## Pick a style
+
+Type `/animate` with your idea and Claude asks which style you want, with the full list below and the best fits suggested, before it makes anything. Or type a style's own name to skip the question.
+
 ## The styles
 
 | Skill | What it makes | Try it with |
 |---|---|---|
+| `/cartoon-sitcom` **new** | An illustrated relatable-reel skit: white round-headed people, big faces, a bright room, a bold title and highlighted captions | `when mom finds the empty cookie jar` |
 | `/ps2` **new** | A PlayStation-2-era game scene with a radar, wanted stars and MISSION PASSED | `grandma outruns the cops` |
 | `/sims` **new** | A 2004 life-sim: cut-away house, floating crystal, need bars | `my Sim tries to make toast` |
 | `/roblox` **new** | A blocky game-world story with one-word captions | `the floor is lava, at school` |
@@ -23,6 +28,8 @@ Type `/ps2 grandma outruns the cops` in Claude Code and get a finished vertical 
 | `/breakdown` | A phone that comes apart, every part labelled | `my phone, every part labelled` |
 | `/graph` | One line and one big number that counts up | `0 to 100K followers in 9 months` |
 | `/minimalistic-graphics` | Hairline steps and one white dot | `every step feels small until you look back` |
+
+![/cartoon-sitcom: the built-in cookie-jar scene, six frames](docs/cartoon-sitcom-sheet.jpg)
 
 ## Install
 
@@ -52,6 +59,7 @@ Then open Claude Code anywhere and type a skill's name with your idea.
 <summary>How it's built, and how to add your own</summary>
 
 ```
+skills/animate/SKILL.md         the style picker: asks which style, then follows that skill
 skills/<name>/SKILL.md          what Claude follows: steps, the spec, taste rules
 skills/<name>/build.py          spec.json -> template.html -> HyperFrames -> mp4   (all the quick skills)
 skills/<name>/template.html     the animation (GSAP, or three.js for the 3D ones)
@@ -62,7 +70,7 @@ kit/words.py                    word timings for a voiceover (Parakeet, on your 
 kit/setup.sh                    one-time setup
 ```
 
-`install.sh` links every skill into `~/.claude/skills/` and runs the one-time setup. To add a quick skill, copy a folder like `skills/graph`, change `template.html` (read the spec from `const SPEC = __SPEC__`) and its `DEFAULTS` in `build.py`, then run `./install.sh` again.
+`install.sh` links every skill into `~/.claude/skills/` and runs the one-time setup. To add a quick skill, copy a folder like `skills/graph`, change `template.html` (read the spec from `const SPEC = __SPEC__`) and its `DEFAULTS` in `build.py`, then add a row to `skills/animate/SKILL.md` so the style picker offers it, and run `./install.sh` again.
 
 </details>
 
